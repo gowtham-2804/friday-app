@@ -1,0 +1,467 @@
+import argparse
+import os
+import threading
+import time as time_module
+import logging
+import sys
+from datetime import time
+
+from friday.brokers.alpaca import AlpacaPaperBroker
+from friday.brokers.paper import PaperBroker
+from friday.config import load_config
+from friday.db import DB
+from friday.engine import Engine
+from friday.models import Market, OrderIntent, Side
+from friday import autostart
+from friday.alerts import DesktopChannel, EmailChannel
+from friday.dashboard import write as write_dashboard
+from friday.api import make_server, serve_in_thread
+from friday.core import build_scheduler, start_core
+from friday.digest import build_digest
+from friday.doctor import format_checks, run_checks
+from friday.lock import SingleInstance
+from friday.heartbeat import ping
+from friday.power import allow_sleep, keep_awake
+from friday.lab import default_configs, index_reference, lab
+from friday.report import build_report, short_summary
+from friday.sentiment_check import analyse, format_report, observations
+from friday.notify import Notifier
+from friday.telegram import CommandBot, Telegram, TelegramChannel, portfolio_text
+from friday.scheduler import Job, Scheduler, is_open
+from friday.agents.data_agent import DataAgent, yf_news
+from friday.agents.news import get_headlines
+from friday.agents.research_agent import ResearchAgent
+from friday.agents.signal_agent import SignalAgent, backtest, robust, sweep, yf_bars
+from friday.watchlist import WATCHLIST, all_watch, yf_symbol
+
+
+def build():
+    cfg = load_config()
+    if not cfg.paper_trading:
+        sys.exit("Live trading is NOT implemented in this build. Set PAPER_TRADING=true.")
+    db = DB(cfg.db_path)
+    channels = []
+    if cfg.telegram_token and cfg.telegram_chat_id:
+        channels.append(TelegramChannel(Telegram(cfg.telegram_token, cfg.telegram_chat_id)))
+    if cfg.email_user and cfg.email_password:
+        channels.append(EmailChannel(cfg.email_user, cfg.email_password, cfg.email_to))
+    if sys.platform == "win32" and cfg.desktop_alert_level != "off":
+        channels.append(DesktopChannel(cfg.desktop_alert_level))
+    notifier = Notifier(db, channels)
+    brokers = {Market.IN: PaperBroker("in-sim", db, "Asia/Kolkata"),
+               Market.US: PaperBroker("us-sim", db, "America/New_York")}
+    if cfg.use_alpaca and cfg.alpaca_key:
+        brokers[Market.US] = AlpacaPaperBroker(cfg.alpaca_key, cfg.alpaca_secret)
+    return cfg, db, notifier, Engine(cfg, db, brokers, notifier)
+
+
+def announce_stop(notifier, how: str = "you pressed Ctrl + C"):
+    """Clean shutdown message. Channels send synchronously so the email goes out before we exit."""
+    for ch in notifier.channels:
+        if hasattr(ch, "background"):
+            ch.background = False
+    notifier.send("warn", f"FRIDAY stopped ({how}). Open paper positions keep their stop-losses "
+                          "saved, but NOTHING is watching them until you start FRIDAY again.")
+    print("\nFRIDAY stopped. Run `python main.py run` to start again; your positions are saved.")
+
+
+def cmd_run(cfg, db, notifier, engine):
+    core = start_core(cfg, db, notifier, engine)
+    if core is None:
+        print("FRIDAY is already running in another window (or was started automatically). Close this one.")
+        print("Two copies at once would double-trade and corrupt your saved positions.")
+        return
+    if keep_awake():
+        print("Keeping this PC awake while FRIDAY runs (the screen can still turn off).")
+    print("FRIDAY is running (paper mode). Press Ctrl + C to stop.")
+    try:
+        while core.thread.is_alive():
+            time_module.sleep(1)
+    except KeyboardInterrupt:
+        announce_stop(notifier)
+    finally:
+        core.shutdown()
+        allow_sleep()
+
+
+def cmd_serve(cfg, db, notifier, engine):
+    """Headless 24/7 mode for a server: the trading core plus the API the laptop app connects to."""
+    import signal
+    token = os.getenv("FRIDAY_API_TOKEN", "")
+    host, port = os.getenv("FRIDAY_API_HOST", "127.0.0.1"), int(os.getenv("FRIDAY_API_PORT", "8765"))
+    core = start_core(cfg, db, notifier, engine)
+    if core is None:
+        print("FRIDAY is already running here."); return
+    try:
+        server = make_server(cfg, db, engine, host, port, token)
+    except ValueError as e:
+        core.shutdown(); print("Cannot start the API:", e); return
+    serve_in_thread(server)
+    print(f"FRIDAY server running (paper mode). API on {host}:{port}. Stop with Ctrl + C or `systemctl stop friday`.")
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    stop.wait()
+    announce_stop(notifier)
+    server.shutdown()
+    core.shutdown()
+
+
+def cmd_demo(cfg, db, notifier, engine):
+    # Demo runs in a throwaway in-memory world so it never touches your real paper positions.
+    db = DB(":memory:"); notifier = Notifier(db)
+    engine = Engine(cfg, db, {Market.IN: PaperBroker("demo-in"), Market.US: PaperBroker("demo-us")}, notifier)
+    I = lambda m, sym, side, q, p, sl=None: OrderIntent(m, sym, side, q, p, sl, reason="demo")
+    print("Both markets are checked by the same risk engine:\n")
+    tests = [
+        ("IN buy within limits", I(Market.IN, "RELIANCE", Side.BUY, 5, 2900, 2800)),
+        ("US buy within limits", I(Market.US, "AAPL", Side.BUY, 2, 230, 222)),
+        ("IN buy WITHOUT stop-loss", I(Market.IN, "TCS", Side.BUY, 1, 4000)),
+        ("US buy too large", I(Market.US, "MSFT", Side.BUY, 10, 420, 400)),
+    ]
+    for label, intent in tests:
+        d = engine.submit(intent)
+        print(f"{label:28} -> {'APPROVED' if d.approved else 'REJECTED: ' + d.reason}")
+    engine.set_kill(True)
+    d = engine.submit(I(Market.IN, "INFY", Side.BUY, 5, 1500, 1450))
+    print(f"{'buy while kill switch ON':28} -> {'APPROVED' if d.approved else 'REJECTED: ' + d.reason}")
+    engine.set_kill(False)
+
+
+def cmd_prices(cfg, db, notifier, engine):
+    watch = all_watch(cfg.watch_extra)
+    data = DataAgent(db, engine.brokers, notifier, watchlist=watch, log_every_s=0)
+    for m in Market:
+        print(f"\n{m.value} (market open now: {is_open(m)})")
+        got = data.run(m)
+        for sym in watch[m]:
+            print(f"  {sym:12} {got[sym]:>12.2f}" if sym in got else f"  {sym:12} (no data)")
+
+
+def cmd_news(cfg, db, notifier, engine):
+    for m in Market:
+        for sym in WATCHLIST[m][:3]:
+            print(f"\n{m.value} {sym}")
+            try:
+                for n in get_headlines(m, sym, 2):
+                    print(f"  - {n['title']} ({n['publisher']})")
+            except Exception as e:
+                print("  (news unavailable:", e, ")")
+
+
+def cmd_research(cfg, db, notifier, engine):
+    agent = ResearchAgent.from_config(cfg, db, notifier)
+    print('Scoring mode:', 'AI + offline fallback' if agent.llm_fn else 'offline (no key needed)')
+    for m in Market:
+        print(f"\n{m.value}")
+        res = agent.run(m)
+        for sym in all_watch(cfg.watch_extra)[m]:
+            r = res.get(sym)
+            role = "" if sym in WATCHLIST[m] else " (watch only)"
+            print(f"  {sym:11} {r['label']:8} {r['score']:+.2f}  {r['reason'][:70]}{role}" if r else f"  {sym:11} (failed){role}")
+
+
+def cmd_signals(cfg, db, notifier, engine):
+    print("Running signal agent now on paper money (ignores market hours, for testing).")
+    agent = SignalAgent.from_config(cfg, db, engine)
+    ResearchAgent.from_config(cfg, db, notifier)  # sentiment must exist: run `research` first
+    for m in Market:
+        print(f"\n{m.value}")
+        for r in agent.run(m):
+            flag = "EXECUTED" if r["executed"] else ""
+            print(f"  {r['symbol']:11} {r['action']:5} {flag:8} {r['reason']}")
+
+
+def cmd_backtest(cfg, db, notifier, engine):
+    print("Backtest: trend rule only (no sentiment history), 1 year of daily prices.")
+    print(f"Includes assumed round-trip costs (India {cfg.cost_in_pct*100:.2f}%, US {cfg.cost_us_pct*100:.2f}%, edit in .env); ignores income tax.\n")
+    for m in Market:
+        print(m.value)
+        for sym in WATCHLIST[m]:
+            try:
+                r = backtest(yf_bars(yf_symbol(m, sym), "1y"), cfg.signal_stop_pct, cfg.signal_sma_days,
+                             cfg.cost_in_pct if m == Market.IN else cfg.cost_us_pct)
+                print(f"  {sym:11} trades {r['trades']:>2}  wins {r['wins']:>2}  "
+                      f"strategy {r['return_pct']:+6.1f}%  buy&hold {r['buy_hold_pct']:+6.1f}%")
+            except Exception as e:
+                print(f"  {sym:11} (no data: {str(e)[:50]})")
+
+
+def cmd_positions(cfg, db, notifier, engine):
+    for m in Market:
+        b = engine.brokers[m]
+        pos = b.get_positions()
+        print(f"\n{m.value}  today's P&L: {b.day_pnl():+.2f}")
+        for sym, p in pos.items():
+            stop = getattr(b, "stops", {}).get(sym)
+            print(f"  {sym:11} qty {p.qty:>4}  avg {p.avg_price:>10.2f}  stop {stop if stop else '-'}")
+        if not pos:
+            print("  (no open positions)")
+
+
+def cmd_sweep(cfg, db, notifier, engine):
+    print("Strategy sweep: 2 years of daily prices, 10 stocks, trend rule only.")
+    print("TRAIN = first 60% of history, TEST = last 40%, never used to choose settings.")
+    print("A setting only QUALIFIES if it beats buy&hold in BOTH periods.\n")
+    data = {}
+    for m in Market:
+        for sym in WATCHLIST[m]:
+            try:
+                data[f"{m.value}:{sym}"] = yf_bars(yf_symbol(m, sym), "2y")
+            except Exception:
+                pass
+    rows = sweep(data, cost_fn=lambda k: cfg.cost_in_pct if k.startswith("IN") else cfg.cost_us_pct)
+    if not rows:
+        print("Not enough data."); return
+    print(f"Assumed round-trip costs: India {cfg.cost_in_pct*100:.2f}%, US {cfg.cost_us_pct*100:.2f}% (edit in .env)\n")
+    print(f"{'avg':>4} {'stop':>5} | {'TRAIN strat':>11} {'buy&hold':>9} | {'TEST strat':>10} {'buy&hold':>9} | trades | beats both?")
+    good = {id(r) for r in robust(rows)}
+    for r in sorted(rows, key=lambda r: -r["train"]):
+        st = f"{r['stop']*100:.0f}%" if r["stop"] else "none"
+        print(f"{r['sma']:>4} {st:>5} | {r['train']:>+10.1f}% {r['train_bh']:>+8.1f}% | "
+              f"{r['test']:>+9.1f}% {r['test_bh']:>+8.1f}% | {r['trades']:>5.0f}  | {'YES' if id(r) in good else 'no'}")
+    print()
+    if good:
+        print(f"{len(good)} setting(s) beat buy&hold in BOTH periods. That is encouraging, not proof: keep paper trading.")
+    else:
+        print("NO setting beat buy&hold in both periods after costs. No evidence of an edge. Keep paper trading.")
+        print("(In a falling market, any rule that sits in cash 'beats' holding, so one good period means little.)")
+
+
+def cmd_telegram_setup(cfg, db, notifier, engine):
+    if not cfg.telegram_token:
+        print("Add TELEGRAM_BOT_TOKEN=<token from @BotFather> to your .env, save, then run this again.")
+        return
+    tg = Telegram(cfg.telegram_token)
+    chats = [u["message"]["chat"]["id"] for u in tg.updates(0) if "message" in u]
+    if not chats:
+        print("Open Telegram, search for your bot, press Start and send 'hi'. Then run this command again.")
+        return
+    tg.chat_id = str(chats[-1])
+    tg.send("FRIDAY connected ✅ Send /help for commands.")
+    line = f"TELEGRAM_CHAT_ID={tg.chat_id}"
+    try:
+        existing = open(".env").read()
+        if "TELEGRAM_CHAT_ID=" in existing and "TELEGRAM_CHAT_ID=\n" not in existing + "\n":
+            print("Connected. TELEGRAM_CHAT_ID is already in .env.")
+            return
+        open(".env", "a").write("\n" + line + "\n")
+        print("Connected and saved to .env:", line)
+    except OSError:
+        print("Connected. Add this line to your .env yourself:", line)
+
+
+def cmd_alert_test(cfg, db, notifier, engine):
+    if not notifier.channels:
+        print("No alert channel is set up. Add EMAIL_USER and EMAIL_APP_PASSWORD to .env (see README).")
+        return
+    for ch in notifier.channels:
+        name = type(ch).__name__
+        if hasattr(ch, "background"):
+            ch.background = False        # run synchronously so errors are shown
+        try:
+            ch("critical", "FRIDAY test alert: if you can read this, alerts work.")
+            print(f"{name}: sent")
+        except Exception as e:
+            print(f"{name}: FAILED ({type(e).__name__}: {str(e)[:150]})")
+
+
+def format_orders(rows) -> list[str]:
+    out = []
+    for r in rows:   # id, ts, market, symbol, side, qty, price, stop, status, reason, broker_id, source
+        when = str(r[1])[5:16].replace("T", " ")
+        out.append(f"  {when}  {r[2]} {r[4].upper():4} {r[5]:>4} x {r[3]:<10} @ {r[6]:>9.2f}  "
+                   f"{r[8]:<8} {str(r[9] or '')[:60]}")
+    return out
+
+
+def cmd_report(cfg, db, notifier, engine):
+    db.backfill_trades()
+    print(build_report(db.all_trades(), cfg.cost_in_pct, cfg.cost_us_pct, portfolio_text(engine)))
+
+
+def cmd_lab(cfg, db, notifier, engine):
+    watch = all_watch(cfg.watch_extra)
+    n_stocks = sum(len(v) for v in watch.values())
+    print(f"Strategy lab: 5 years of daily prices, {n_stocks} stocks, {len(default_configs())} rule variants, costs included.")
+    print("TRAIN = first 60%, TEST = last 40%. A rule only counts if it beats buy&hold in BOTH.\n")
+    data = {}
+    for m in Market:
+        for sym in watch[m]:
+            try:
+                data[f"{m.value}:{sym}"] = yf_bars(yf_symbol(m, sym), "5y")
+            except Exception:
+                pass
+    rows = lab(data, cost_fn=lambda k: cfg.cost_in_pct if k.startswith("IN") else cfg.cost_us_pct)
+    if not rows:
+        print("Not enough data."); return
+    print(f"{'rule':<42}|{'TRAIN rule':>11}{'hold':>7} |{'TEST rule':>10}{'hold':>7} |{'TEST drawdown rule/hold':>25} |{'trades':>7} | beats both?")
+    for r in sorted(rows, key=lambda r: -r["train"]):
+        print(f"{r['name']:<42}|{r['train']:>+10.0f}%{r['train_bh']:>+6.0f}% |{r['test']:>+9.0f}%{r['test_bh']:>+6.0f}% |"
+              f"{r['dd']:>14.0f}% /{r['bh_dd']:>4.0f}% |{r['trades']:>7.0f} | {'YES' if r['beats'] else 'no'}")
+    print("\nFor reference, simply holding the whole index over the same two periods (no costs):")
+    for label, ticker in (("Nifty 50 ", "^NSEI"), ("S&P 500  ", "^GSPC")):
+        try:
+            ref = index_reference(yf_bars(ticker, "5y"))
+            print(f"  {label} train {ref['train']:+.0f}%   test {ref['test']:+.0f}%")
+        except Exception:
+            print(f"  {label} (data unavailable)")
+    win = [r for r in rows if r["beats"]]
+    print(f"\n{len(rows)} rules tested on {rows[0]['stocks']} stocks. Hold = equal-weight buy&hold of the same stocks.")
+    if win:
+        print(f"{len(win)} rule(s) beat holding in BOTH periods: " + "; ".join(r["name"] for r in win))
+        print("With this many tries, some wins happen by luck alone. Treat them as ideas to paper-trade, not proof.")
+    else:
+        print("NO rule beat buy&hold in both periods after costs.")
+        smooth = [r for r in rows if r["test"] > 0 and r["dd"] < r["bh_dd"] * 0.7]
+        if smooth:
+            print("Some rules cut the worst drawdown a lot while staying positive (a risk benefit, not a return benefit): "
+                  + "; ".join(r["name"] for r in smooth[:3]))
+        print("Honest reading: after costs, simply holding was hard to beat. Active trading may not be worth it here.")
+
+
+def cmd_sentiment_check(cfg, db, notifier, engine):
+    obs = observations(db.sentiment_rows(), db.first_price_rows())
+    print(format_report(analyse(obs)))
+
+
+def cmd_dashboard(cfg, db, notifier, engine):
+    print("The dashboard now lives in the FRIDAY app window (no browser). Start it with:  python main.py app")
+
+
+def cmd_digest(cfg, db, notifier, engine):
+    print(build_digest(db, cfg, engine))
+
+
+def cmd_autostart(action: str) -> int:
+    if sys.platform != "win32":
+        print("Autostart is for Windows only.")
+        return 1
+    import os
+    if action == "on":
+        try:
+            print("Autostart ON. FRIDAY will start (minimised) every time you log in to Windows.")
+            print("File:", autostart.enable(os.path.dirname(os.path.abspath(__file__))))
+            print("It restarts itself if it crashes. Turn off with: python main.py autostart off")
+        except FileNotFoundError as e:
+            print("Could not enable:", e)
+            return 1
+    elif action == "off":
+        print("Autostart OFF." if autostart.disable() else "Autostart was not on.")
+    else:
+        print("Autostart is", "ON" if autostart.is_enabled() else "off")
+    return 0
+
+
+OPTIONS: dict = {}
+
+
+def cmd_app(cfg, db, notifier, engine):
+    """The FRIDAY window: dashboard + agents + voice. Runs the trading core inside it unless a server does that."""
+    import queue
+    import tkinter as tk
+    from friday.api import LocalSource, RemoteSource
+    from friday.app import FridayApp
+    from friday.appstate import AppState
+    from friday.assistant import Assistant, voice_phrases
+    from friday.voice import VoiceManager
+    ui_lock = SingleInstance(cfg.db_path + ".app.lock")
+    if not ui_lock.acquire():                      # two windows would also mean two microphones answering each other
+        try:
+            open(cfg.db_path + ".summon", "w").write("1")
+        except OSError:
+            pass
+        print("The FRIDAY app is already open on this PC. Look for it in your taskbar; I've asked it to come to the front.")
+        return
+    server, core = OPTIONS.get("server") or os.getenv("FRIDAY_SERVER", ""), None
+    if server:
+        source = RemoteSource(server, os.getenv("FRIDAY_API_TOKEN", ""))
+    else:
+        core = start_core(cfg, db, notifier, engine)
+        source = LocalSource(cfg, db, engine, live=core is not None)
+        if core is None:
+            print("FRIDAY is already running in another window; this window just watches it.")
+        elif keep_awake():
+            print("Keeping this PC awake while FRIDAY runs.")
+    state = AppState(os.path.join(os.path.dirname(os.path.abspath(cfg.db_path)), "friday_app_state.json"))
+    assistant = Assistant(source.snapshot, source.command, source.briefing, source.why,
+                          lambda: state.briefed_until, state.mark_briefed)
+    events = queue.Queue()
+    voice = None
+    if os.getenv("FRIDAY_VOICE", "on").lower() != "off":
+        voice = VoiceManager(events, voice_phrases(), sensitivity=float(os.getenv("CLAP_SENSITIVITY", "1.0")),
+                             device=os.getenv("CLAP_DEVICE", "").strip() or None, min_conf=float(os.getenv("VOICE_MIN_CONFIDENCE", "0.5")),
+                             wake_conf=float(os.getenv("VOICE_WAKE_CONFIDENCE", "0.6")), min_crest=float(os.getenv("CLAP_MIN_CREST", "4.0")))
+
+    def on_quit():
+        ui_lock.release()
+        if voice:
+            voice.stop()
+        if core:
+            announce_stop(notifier, "you closed the FRIDAY app")
+            core.shutdown()
+        allow_sleep()
+
+    try:
+        root = tk.Tk()
+    except tk.TclError as e:
+        print("Cannot open a window here:", e)
+        ui_lock.release()
+        if core:
+            core.shutdown()
+        return
+    app = FridayApp(root, source, assistant, voice, events, on_quit, minimized=bool(OPTIONS.get("minimized")), state=state,
+                    summon_path=cfg.db_path + ".summon")
+    if voice:
+        voice.start()
+    try:
+        root.mainloop()
+    except KeyboardInterrupt:
+        app.quit()
+
+
+def cmd_clap_calibrate(cfg, db, notifier, engine):
+    from friday.voice import calibrate
+    calibrate()
+
+
+def cmd_voice_test(cfg, db, notifier, engine):
+    from friday.voice import selftest
+    selftest()
+
+
+def cmd_doctor(cfg, db, notifier, engine):
+    print(format_checks(run_checks(cfg, db)))
+
+
+def cmd_status(cfg, db, notifier, engine):
+    print("kill switch:", "ON" if engine.kill_switch else "off", "| halted:", "YES" if engine.halted else "no")
+    for m in Market:
+        print(f"{m.value} market open now: {is_open(m)}")
+    print()
+    print(portfolio_text(engine))
+    print("\nRecent orders (newest first):")
+    rows = db.recent("orders", 10)
+    print("\n".join(format_orders(rows)) if rows else "  (none yet)")
+    print("\nRecent alerts:")
+    for e in db.recent("events", 6):
+        if e[2] in ("warn", "critical"):
+            print(f"  {str(e[1])[5:16].replace('T', ' ')}  {e[2]:8} {str(e[3]).splitlines()[0][:90]}")
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("yfinance").setLevel(logging.CRITICAL)   # we handle missing Yahoo data ourselves; keep the log readable
+    ap = argparse.ArgumentParser(prog="friday")
+    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "kill", "unkill", "resume"])
+    ap.add_argument("arg", nargs="?", help="for 'autostart': on | off | status")
+    ap.add_argument("--minimized", action="store_true", help="app: start minimised, listening in the background")
+    ap.add_argument("--server", default="", help="app: connect to a FRIDAY server, e.g. http://100.x.y.z:8765")
+    a = ap.parse_args()
+    OPTIONS.update(minimized=a.minimized, server=a.server)
+    if a.cmd == "autostart":
+        sys.exit(cmd_autostart(a.arg or "status"))
+    cfg, db, notifier, engine = build()
+    {"run": cmd_run, "demo": cmd_demo, "prices": cmd_prices, "news": cmd_news, "research": cmd_research, "signals": cmd_signals, "backtest": cmd_backtest, "positions": cmd_positions, "sweep": cmd_sweep, "telegram-setup": cmd_telegram_setup, "alert-test": cmd_alert_test, "report": cmd_report, "lab": cmd_lab, "sentiment-check": cmd_sentiment_check, "dashboard": cmd_dashboard, "digest": cmd_digest, "doctor": cmd_doctor, "serve": cmd_serve, "app": cmd_app, "voice-test": cmd_voice_test, "clap-calibrate": cmd_clap_calibrate, "status": cmd_status,
+     "kill": lambda *x: engine.set_kill(True), "unkill": lambda *x: engine.set_kill(False),
+     "resume": lambda *x: engine.resume()}[a.cmd](cfg, db, notifier, engine)

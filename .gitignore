@@ -1,0 +1,38 @@
+# Secrets -- .env holds your real EMAIL_APP_PASSWORD. Never commit it.
+# .env.example is deliberately tracked so a fresh clone knows which keys to fill in.
+.env
+.env.local
+*.env
+
+# Runtime state: the database is 1.2 MB of prices/orders and rewrites constantly.
+# The lock files are created on start and held by the OS while FRIDAY runs.
+friday.db
+friday.db.lock
+friday.db.app.lock
+friday.db.summon
+friday_app_state.json
+*.db-journal
+*.db-wal
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+build/
+dist/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~
+
+# Local backups made by deploy/backup.sh
+backups/
+
+# Filesystem artifacts (seen on mounted/network drives)
+.fuse_hidden*
