@@ -110,6 +110,16 @@ class LocalSource:
             halt = "YES" if snap["halted"] else "no"
             return (f"FRIDAY {state} | kill switch {kill} | halted {halt}\n\n"
                     + snap["portfolio"])
+        if "agents" in text:
+            snap = self.snapshot()
+            agents = snap.get("agents") or {}
+            if not agents:
+                return "No agent run records yet."
+            return "Agents (" + str(len(agents)) + "):\n" + "\n".join(
+                f"  {name}: {'ok' if val.get('ok') else 'errors'} "
+                f"({val.get('runs', 0)} runs, {str(val.get('detail', ''))[:50]})"
+                for name, val in sorted(agents.items())
+                if isinstance(val, dict))
         return "I didn't catch that. Try: status, positions, profit, alerts, kill switch, resume."
 
 
