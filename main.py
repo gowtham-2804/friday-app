@@ -4,7 +4,6 @@ import threading
 import time as time_module
 import logging
 import sys
-from datetime import time
 
 from friday.brokers.alpaca import AlpacaPaperBroker
 from friday.brokers.paper import PaperBroker
@@ -14,21 +13,19 @@ from friday.engine import Engine
 from friday.models import Market, OrderIntent, Side
 from friday import autostart
 from friday.alerts import DesktopChannel, EmailChannel
-from friday.dashboard import write as write_dashboard
 from friday.api import make_server, serve_in_thread
-from friday.core import build_scheduler, start_core
+from friday.core import start_core
 from friday.digest import build_digest
 from friday.doctor import format_checks, run_checks
 from friday.lock import SingleInstance
-from friday.heartbeat import ping
 from friday.power import allow_sleep, keep_awake
 from friday.lab import default_configs, index_reference, lab
-from friday.report import build_report, short_summary
+from friday.report import build_report
 from friday.sentiment_check import analyse, format_report, observations
 from friday.notify import Notifier
-from friday.telegram import CommandBot, Telegram, TelegramChannel, portfolio_text
-from friday.scheduler import Job, Scheduler, is_open
-from friday.agents.data_agent import DataAgent, yf_news
+from friday.telegram import Telegram, TelegramChannel, portfolio_text
+from friday.scheduler import is_open
+from friday.agents.data_agent import DataAgent
 from friday.agents.news import get_headlines
 from friday.agents.research_agent import ResearchAgent
 from friday.agents.signal_agent import SignalAgent, backtest, robust, sweep, yf_bars
@@ -49,7 +46,8 @@ def build():
         channels.append(DesktopChannel(cfg.desktop_alert_level))
     notifier = Notifier(db, channels)
     brokers = {Market.IN: PaperBroker("in-sim", db, "Asia/Kolkata"),
-               Market.US: PaperBroker("us-sim", db, "America/New_York")}
+               Market.US: PaperBroker("us-sim", db, "America/New_York"),
+               Market.CRYPTO: PaperBroker("crypto-sim", db, "UTC")}
     if cfg.use_alpaca and cfg.alpaca_key:
         brokers[Market.US] = AlpacaPaperBroker(cfg.alpaca_key, cfg.alpaca_secret)
     return cfg, db, notifier, Engine(cfg, db, brokers, notifier)
@@ -66,6 +64,7 @@ def announce_stop(notifier, how: str = "you pressed Ctrl + C"):
 
 
 def cmd_run(cfg, db, notifier, engine):
+    import signal
     core = start_core(cfg, db, notifier, engine)
     if core is None:
         print("FRIDAY is already running in another window (or was started automatically). Close this one.")
@@ -74,9 +73,16 @@ def cmd_run(cfg, db, notifier, engine):
     if keep_awake():
         print("Keeping this PC awake while FRIDAY runs (the screen can still turn off).")
     print("FRIDAY is running (paper mode). Press Ctrl + C to stop.")
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
     try:
-        while core.thread.is_alive():
+        while core.thread.is_alive() and not stop.is_set():
             time_module.sleep(1)
+        if stop.is_set():
+            announce_stop(notifier, "FRIDAY received a stop signal")
+        else:
+            raise KeyboardInterrupt
     except KeyboardInterrupt:
         announce_stop(notifier)
     finally:
@@ -130,7 +136,7 @@ def cmd_demo(cfg, db, notifier, engine):
 
 def cmd_prices(cfg, db, notifier, engine):
     watch = all_watch(cfg.watch_extra)
-    data = DataAgent(db, engine.brokers, notifier, watchlist=watch, log_every_s=0)
+    data = DataAgent(db, engine.brokers, notifier, watchlist=watch, log_every_s=0, engine=engine)
     for m in Market:
         print(f"\n{m.value} (market open now: {is_open(m)})")
         got = data.run(m)
@@ -174,13 +180,14 @@ def cmd_signals(cfg, db, notifier, engine):
 
 def cmd_backtest(cfg, db, notifier, engine):
     print("Backtest: trend rule only (no sentiment history), 1 year of daily prices.")
-    print(f"Includes assumed round-trip costs (India {cfg.cost_in_pct*100:.2f}%, US {cfg.cost_us_pct*100:.2f}%, edit in .env); ignores income tax.\n")
+    print(f"Includes assumed round-trip costs (India {cfg.cost_in_pct*100:.2f}%, US {cfg.cost_us_pct*100:.2f}%, "
+          f"crypto {cfg.cost_crypto_pct*100:.2f}%, edit in .env); ignores income tax.\n")
     for m in Market:
         print(m.value)
         for sym in WATCHLIST[m]:
             try:
                 r = backtest(yf_bars(yf_symbol(m, sym), "1y"), cfg.signal_stop_pct, cfg.signal_sma_days,
-                             cfg.cost_in_pct if m == Market.IN else cfg.cost_us_pct)
+                             cfg.cost_for(m.value))
                 print(f"  {sym:11} trades {r['trades']:>2}  wins {r['wins']:>2}  "
                       f"strategy {r['return_pct']:+6.1f}%  buy&hold {r['buy_hold_pct']:+6.1f}%")
             except Exception as e:
@@ -210,10 +217,11 @@ def cmd_sweep(cfg, db, notifier, engine):
                 data[f"{m.value}:{sym}"] = yf_bars(yf_symbol(m, sym), "2y")
             except Exception:
                 pass
-    rows = sweep(data, cost_fn=lambda k: cfg.cost_in_pct if k.startswith("IN") else cfg.cost_us_pct)
+    rows = sweep(data, cost_fn=lambda k: cfg.cost_for(k.split(":")[0]))
     if not rows:
         print("Not enough data."); return
-    print(f"Assumed round-trip costs: India {cfg.cost_in_pct*100:.2f}%, US {cfg.cost_us_pct*100:.2f}% (edit in .env)\n")
+    print(f"Assumed round-trip costs: India {cfg.cost_in_pct*100:.2f}%, US {cfg.cost_us_pct*100:.2f}%, "
+          f"crypto {cfg.cost_crypto_pct*100:.2f}% (edit in .env)\n")
     print(f"{'avg':>4} {'stop':>5} | {'TRAIN strat':>11} {'buy&hold':>9} | {'TEST strat':>10} {'buy&hold':>9} | trades | beats both?")
     good = {id(r) for r in robust(rows)}
     for r in sorted(rows, key=lambda r: -r["train"]):
@@ -292,8 +300,8 @@ def cmd_lab(cfg, db, notifier, engine):
                 data[f"{m.value}:{sym}"] = yf_bars(yf_symbol(m, sym), "5y")
             except Exception:
                 pass
-    rows = lab(data, cost_fn=lambda k: cfg.cost_in_pct if k.startswith("IN") else cfg.cost_us_pct)
-    if not rows:
+    rows = lab(data, cost_fn=lambda k: cfg.cost_for(k.split(":")[0]))
+    if not rows or rows[0]["stocks"] == 0:
         print("Not enough data."); return
     print(f"{'rule':<42}|{'TRAIN rule':>11}{'hold':>7} |{'TEST rule':>10}{'hold':>7} |{'TEST drawdown rule/hold':>25} |{'trades':>7} | beats both?")
     for r in sorted(rows, key=lambda r: -r["train"]):
@@ -359,7 +367,12 @@ OPTIONS: dict = {}
 def cmd_app(cfg, db, notifier, engine):
     """The FRIDAY window: dashboard + agents + voice. Runs the trading core inside it unless a server does that."""
     import queue
-    import tkinter as tk
+    try:
+        import tkinter as tk
+    except ModuleNotFoundError:
+        print("The FRIDAY app window needs tkinter, which is not installed here.")
+        print("On Windows it ships with Python. On Linux install it with: sudo apt install python3-tk")
+        return
     from friday.api import LocalSource, RemoteSource
     from friday.app import FridayApp
     from friday.appstate import AppState

@@ -13,6 +13,7 @@ friday.db.summon
 friday_app_state.json
 *.db-journal
 *.db-wal
+*.db-shm
 
 # Python
 __pycache__/

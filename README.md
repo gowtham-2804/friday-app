@@ -1,5 +1,7 @@
 # FRIDAY (core)
-Fully automated, **paper-only** trading system for India (NSE) and US markets.
+Fully automated, **paper-only** trading system for India (NSE), US and **crypto** markets.
+Crypto markets trade 24/7, so the data agent runs around the clock for them while the
+stock jobs respect their sessions.
 
 ## Setup
     python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
@@ -16,11 +18,20 @@ Fully automated, **paper-only** trading system for India (NSE) and US markets.
     python main.py run          # start the always-on scheduler
 
 ## Design
-- `risk.py`: hard-coded rules (no AI): mandatory stop-loss, position size, max open trades,
-  per-market and global daily loss limits, kill switch.
-- `brokers/`: common interface; `paper.py` simulator, `alpaca.py` paper API, `upstox.py` stub.
-- `engine.py`: intent -> risk -> broker -> database -> alert.
-- `scheduler.py`: IST and New York sessions; agent crashes raise a critical alert, not a crash.
+- `friday/models.py`: `Market` (IN / US / CRYPTO), `Side`, `OrderIntent`.
+- `friday/engine.py`: hard-coded risk rules (no AI): mandatory stop-loss, position size,
+  max open trades, per-market and global daily loss limits, kill switch, risk halt,
+  and stop-loss monitoring that force-closes positions when the market hits the stop.
+- `friday/brokers/`: common interface; `paper.py` simulator (positions and stops persist
+  in the database), `alpaca.py` paper API for US stocks. India and crypto use the simulator.
+- `friday/core.py` + `friday/scheduler.py`: the always-on job scheduler — 55 agents in
+  total: 17 per market (data, news, research, signals, summary, heartbeat, stop-monitor,
+  price-check, trend-scan, sentiment-check, pnl-report, position-audit, news-pulse,
+  risk-scan, scoreboard, gap-report, research-digest) plus shared core/heartbeat/risk/
+  weekly-digest agents. Stock jobs run in their sessions (IST / New York); crypto jobs
+  run 24/7. Agent crashes raise a critical alert, not a crash.
+- `friday/agents/`: data (prices + stop checks), news, research scoring (offline VADER by
+  default, optional Gemini/Anthropic), signals (sentiment + trend).
 
 ## Keyless commands
     python main.py prices | news | research | signals | backtest
@@ -49,17 +60,30 @@ stop loss, positions, profit, alerts, progress, kill switch. Typed commands alwa
 minimises it; quit from the FRIDAY menu. `pip install -r requirements-voice.txt` enables clap detection.
 Settings: FRIDAY_VOICE=off, CLAP_SENSITIVITY=1.0 (higher = easier to trigger).
 
-## Ask FRIDAY (typed or spoken after 'Friday')
-    catch me up / what did I miss     what happened since you last looked (trades, alerts, times FRIDAY was off)
-    why did you sell HDFC bank        the real reason, from FRIDAY's own records (also: why didn't you buy Apple)
-    scoreboard / how am I doing       FRIDAY against simply holding the same stocks, after costs
-Safety rules for voice: one app window per PC; after 'Friday' it listens a fixed 12 seconds; anything that changes
-a setting (kill switch, resume) needs 'Friday' in the same sentence; FRIDAY never speaks its own trigger phrases.
+## Ask FRIDAY (typed or spoken after a clap)
+    status / positions / profit / alerts / progress / stop loss
+    kill switch / kill switch on / kill switch off / resume / brief me
+Typed commands always work. Voice wake-up is clap-based (`CLAP_SENSITIVITY` in .env);
+after a clap the window comes to the front and you type or speak a command.
+`pip install -r requirements-voice.txt` enables the microphone; `python main.py voice-test`
+checks speaker and microphone step by step.
+
+## Crypto
+Crypto (BTC, ETH, BNB, SOL, XRP plus 5 watch-only coins) is a third market in the same
+engine: its own risk limits (`CRYPTO_MAX_*` in .env, in USD), 24/7 data collection, and the
+same stop-loss and sentiment rules. Set `CRYPTO_MAX_POSITION_VALUE` etc. to your comfort
+level — crypto is always "open", so FRIDAY watches it around the clock.
+
+## Scan universe
+FRIDAY scans a broad universe in every market: 12 traded symbols plus 20 watch-only
+symbols (mid- and small caps included) per market — 32 symbols per market, ~96 total.
+The data, news and research agents cover the full list; only the traded tier can be
+bought or sold. Turn the watch-only tier off with `WATCH_EXTRA=false` in .env.
 
 ## 24/7 on a server
 See deploy/DEPLOY.md. The server runs `python main.py serve`; the laptop app connects with
 `python main.py app --server http://100.x.y.z:8765` (private Tailscale network, token required).
 
 ## Not built yet
-Data/research/signal agents, Twilio/email alerts, Upstox adapter, holiday calendars,
-persistent paper positions, backtesting. Live trading is intentionally blocked.
+Live trading (intentionally blocked — paper mode only), Upstox adapter, holiday calendars,
+speech-to-text for full phrase recognition (typed commands and clap wake-up work today).
