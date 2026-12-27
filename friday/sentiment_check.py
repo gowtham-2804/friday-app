@@ -18,7 +18,7 @@ def observations(sentiment_rows: list[tuple], first_price_rows: list[tuple]) -> 
 
     out = []
     for row in sentiment_rows:
-        _id, ts, market, symbol, score, label = row[0], row[1], row[2], row[3], row[4], row[5]
+        ts, market, symbol, score, label = row[1], row[2], row[3], row[4], row[5]
         day = str(ts)[:10]
         prices = series.get((market, symbol), {})
         day_price = prices.get(day)

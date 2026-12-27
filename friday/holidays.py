@@ -209,6 +209,5 @@ def describe(market: Market, day: date) -> str:
     if day.weekday() >= 5:
         return "closed (weekend)"
     if is_holiday(market, day):
-        h = holidays_for(market, day.year)
         return f"closed (holiday: {day.strftime('%a %d %b %Y')})"
     return "open"

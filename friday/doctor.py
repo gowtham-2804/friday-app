@@ -17,7 +17,6 @@ def run_checks(cfg: Config, db: DB) -> list[tuple[str, bool, str]]:
     add("paper trading", cfg.paper_trading,
         "on" if cfg.paper_trading else "PAPER_TRADING is off (live trading is not implemented)")
     add("database", db is not None, f"{cfg.db_path}")
-    from .models import Market
     for m in [mm.value for mm in Market]:
         max_pos, max_open, max_loss = cfg.limits_for(m)
         add(f"limits {m}", max_pos > 0 and max_open > 0 and max_loss > 0,
