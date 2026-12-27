@@ -481,6 +481,56 @@ def test_markets_command(cfg, db, engine, capsys):
     assert "crypto trades 24/7" in out
 
 
+def test_scoreboard_command(cfg, db, engine, capsys):
+    """The scoreboard command renders recorded rows and an empty-state message."""
+    import main
+    # Empty state first.
+    main.cmd_scoreboard(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY scoreboard" in out
+    assert "no scoreboard rows yet" in out
+    # With a recorded row.
+    db.record_scoreboard("2026-12-27", "IN", 1.5, 0.5)
+    main.cmd_scoreboard(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "2026-12-27" in out
+    assert "IN" in out
+
+
+def test_watchlist_command(cfg, db, engine, capsys):
+    """The watchlist command shows traded and watch-only tiers per market."""
+    import main
+    main.cmd_watchlist(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY scan universe" in out
+    for m in Market:
+        assert m.value in out
+    assert "traded:" in out
+
+
+def test_positions_shows_unrealized(cfg, db, engine, capsys):
+    """The positions command shows unrealised P&L against the last price."""
+    import main
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    db.record_prices("IN", {"RELIANCE": 110.0})
+    main.cmd_positions(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "RELIANCE" in out
+    assert "unrealised +50.00" in out  # 5 x (110 - 100)
+
+
+def test_analytics_days_option(cfg, db, engine, capsys):
+    """The analytics command honours the --days journal window."""
+    import main
+    main.OPTIONS["days"] = 7
+    try:
+        main.cmd_analytics(cfg, db, None, engine)
+        out = capsys.readouterr().out
+        assert "TRADE JOURNAL (last 7d)" in out
+    finally:
+        main.OPTIONS["days"] = 30
+
+
 # -------------------------------------------------------------------------- roster
 
 from friday.core import build_scheduler  # noqa: E402

@@ -202,9 +202,19 @@ def cmd_positions(cfg, db, notifier, engine):
         b = engine.brokers[m]
         pos = b.get_positions()
         print(f"\n{m.value}  today's P&L: {b.day_pnl():+.2f}")
+        prices = db.last_prices(m.value)
         for sym, p in pos.items():
             stop = getattr(b, "stops", {}).get(sym)
-            print(f"  {sym:11} qty {p.qty:>4}  avg {p.avg_price:>10.2f}  stop {stop if stop else '-'}")
+            last = prices.get(sym)
+            if last is not None:
+                unreal = p.qty * (last - p.avg_price)
+                last_s = f"{last:>10.2f}"
+                unreal_s = f"  unrealised {unreal:+,.2f}"
+            else:
+                last_s = f"{'-':>10}"
+                unreal_s = ""
+            print(f"  {sym:11} qty {p.qty:>4}  avg {p.avg_price:>10.2f}  "
+                  f"last {last_s}  stop {stop if stop else '-'}{unreal_s}")
         if not pos:
             print("  (no open positions)")
 
@@ -292,7 +302,8 @@ def cmd_report(cfg, db, notifier, engine):
 
 
 def cmd_analytics(cfg, db, notifier, engine):
-    print(analytics_render(cfg, db, engine))
+    days = int(OPTIONS.get("days", 30))
+    print(analytics_render(cfg, db, engine, days))
 
 
 def cmd_config(cfg, db, notifier, engine):
@@ -344,6 +355,38 @@ def cmd_trades(cfg, db, notifier, engine):
         when = str(ts)[5:16].replace("T", " ")
         print(f"  {when}  {market:6} {sym:11} x{qty:<5}  entry {entry:>9.2f}  "
               f"exit {exit:>9.2f}  P&L {pnl:>+10.2f}  {str(reason)[:40]}")
+
+
+def cmd_scoreboard(cfg, db, notifier, engine):
+    """Show the FRIDAY-vs-buy&hold scoreboard recorded by the scoreboard agent."""
+    rows = db.scoreboard_rows(days=30)
+    print("FRIDAY scoreboard (FRIDAY P&L vs equal-weight buy&hold)")
+    print("=" * 52)
+    if not rows:
+        print("  (no scoreboard rows yet — the scoreboard agent runs hourly during sessions)")
+        return
+    print(f"{'day':12} {'market':7} {'FRIDAY':>10} {'buy&hold':>10} {'diff':>10}")
+    for r in rows:
+        day, market, friday, hold = r[0], r[1], float(r[2]), float(r[3])
+        print(f"{str(day)[:10]:12} {market:7} {friday:>+9.2f}% {hold:>+9.2f}% "
+              f"{friday - hold:>+9.2f}%")
+
+
+def cmd_watchlist(cfg, db, notifier, engine):
+    """Show the scan universe per market: traded tier and watch-only tier."""
+    from friday.watchlist import WATCHLIST, WATCH_EXTRA
+    print("FRIDAY scan universe")
+    print("=" * 44)
+    for m in Market:
+        traded = WATCHLIST.get(m, [])
+        watch = WATCH_EXTRA.get(m, [])
+        print(f"\n{m.value} — {len(traded)} traded, {len(watch)} watch-only "
+              f"({len(traded) + len(watch)} total)")
+        print(f"  traded:     {', '.join(traded)}")
+        if cfg.watch_extra:
+            print(f"  watch-only: {', '.join(watch)}")
+        else:
+            print("  watch-only: (off — set WATCH_EXTRA=true in .env to enable)")
 
 
 def cmd_lab(cfg, db, notifier, engine):
@@ -563,12 +606,13 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("yfinance").setLevel(logging.CRITICAL)   # we handle missing Yahoo data ourselves; keep the log readable
     ap = argparse.ArgumentParser(prog="friday")
-    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "config", "trades", "markets", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume"])
+    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "config", "trades", "markets", "scoreboard", "watchlist", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume"])
     ap.add_argument("arg", nargs="?", help="for 'autostart': on | off | status")
     ap.add_argument("--minimized", action="store_true", help="app: start minimised, listening in the background")
     ap.add_argument("--server", default="", help="app: connect to a FRIDAY server, e.g. http://100.x.y.z:8765")
+    ap.add_argument("--days", type=int, default=30, help="analytics: trade-journal window in days (default 30)")
     a = ap.parse_args()
-    OPTIONS.update(minimized=a.minimized, server=a.server)
+    OPTIONS.update(minimized=a.minimized, server=a.server, days=a.days)
     if a.cmd == "autostart":
         sys.exit(cmd_autostart(a.arg or "status"))
     cfg, db, notifier, engine = build()
@@ -576,4 +620,5 @@ if __name__ == "__main__":
      "kill": lambda *x: engine.set_kill(True), "unkill": lambda *x: engine.set_kill(False),
      "resume": lambda *x: engine.resume(), "analytics": cmd_analytics,
      "holidays": cmd_holidays, "config": cmd_config, "trades": cmd_trades,
-     "markets": cmd_markets}[a.cmd](cfg, db, notifier, engine)
+     "markets": cmd_markets, "scoreboard": cmd_scoreboard,
+     "watchlist": cmd_watchlist}[a.cmd](cfg, db, notifier, engine)
