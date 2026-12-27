@@ -55,6 +55,7 @@ class LocalSource:
                        if row["key"].startswith("agent:")},
             "portfolio": portfolio_text(self.engine),
             "orders": self.db.recent("orders", 10),
+            "trades": self.db.recent("trades", 10),
             "alerts": [e for e in self.db.recent("events", 10) if e[2] in ("warn", "critical")],
         }
 

@@ -403,6 +403,37 @@ def test_local_source_snapshot(cfg, db, engine):
     assert "agents" in LocalSource(cfg, db, engine, live=True).snapshot()
 
 
+def test_snapshot_includes_trades(cfg, db, engine):
+    """The snapshot must carry closed trades so the progress command works."""
+    from friday.api import LocalSource
+
+    # Close a trade so there is something to count.
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    db.record_prices("IN", {"RELIANCE": 89.0})  # stop hits -> stop-out sell
+    engine.check_stops(Market.IN, {"RELIANCE": 89.0})
+
+    snap = LocalSource(cfg, db, engine, live=True).snapshot()
+    assert "trades" in snap
+    assert len(snap["trades"]) == 1
+
+
+def test_progress_command_counts_trades(cfg, db, engine):
+    """The assistant 'progress' command must report the real closed-trade count."""
+    from friday.api import LocalSource
+    from friday.assistant import Assistant
+
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    db.record_prices("IN", {"RELIANCE": 89.0})
+    engine.check_stops(Market.IN, {"RELIANCE": 89.0})
+
+    src = LocalSource(cfg, db, engine, live=True)
+    asst = Assistant(src.snapshot, src.command, src.briefing, src.why,
+                     lambda: "", lambda: None)
+    reply = asst.ask("progress")
+    assert "1 trades closed" in reply
+    assert "1 orders logged" in reply or "2 orders logged" in reply
+
+
 # -------------------------------------------------------------------------- roster
 
 from friday.core import build_scheduler  # noqa: E402
