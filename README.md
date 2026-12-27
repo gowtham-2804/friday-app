@@ -74,6 +74,12 @@ engine: its own risk limits (`CRYPTO_MAX_*` in .env, in USD), 24/7 data collecti
 same stop-loss and sentiment rules. Set `CRYPTO_MAX_POSITION_VALUE` etc. to your comfort
 level — crypto is always "open", so FRIDAY watches it around the clock.
 
+## Scan universe
+FRIDAY scans a broad universe in every market: 12 traded symbols plus 20 watch-only
+symbols (mid- and small caps included) per market — 32 symbols per market, ~96 total.
+The data, news and research agents cover the full list; only the traded tier can be
+bought or sold. Turn the watch-only tier off with `WATCH_EXTRA=false` in .env.
+
 ## 24/7 on a server
 See deploy/DEPLOY.md. The server runs `python main.py serve`; the laptop app connects with
 `python main.py app --server http://100.x.y.z:8765` (private Tailscale network, token required).

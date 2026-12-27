@@ -88,7 +88,7 @@ def _news_job(cfg, db, notifier, market: Market):
             total += len(top)
         return f"{total} headlines stored"
 
-    return _market_job(f"{market.value}-news", fn, 900.0, db)
+    return _market_job(f"{market.value}-news", fn, 1800.0, db)
 
 
 def _research_job(cfg, db, notifier, market: Market):

@@ -395,6 +395,33 @@ def test_local_source_snapshot(cfg, db, engine):
 # -------------------------------------------------------------------------- roster
 
 from friday.core import build_scheduler  # noqa: E402
+from friday.watchlist import WATCHLIST, WATCH_EXTRA, all_watch, yf_symbol  # noqa: E402
+
+
+def test_scan_universe_coverage():
+    """Every market scans a broad universe: 12 traded + 20 watch-only incl. small caps."""
+    for m in Market:
+        assert len(WATCHLIST[m]) == 12, f"{m.value} traded universe"
+        assert len(WATCH_EXTRA[m]) == 20, f"{m.value} watch-only universe"
+        assert len(set(WATCHLIST[m])) == 12
+        assert len(set(WATCH_EXTRA[m])) == 20
+        assert not set(WATCHLIST[m]) & set(WATCH_EXTRA[m]), "tiers must not overlap"
+        assert all(s.strip() for s in WATCHLIST[m] + WATCH_EXTRA[m])
+
+
+def test_all_watch_merge():
+    watch = all_watch(True)
+    for m in Market:
+        assert len(watch[m]) == 32
+    off = all_watch(False)
+    for m in Market:
+        assert off[m] == WATCHLIST[m]
+
+
+def test_yf_symbol_mapping():
+    assert yf_symbol(Market.IN, "RELIANCE") == "RELIANCE.NS"
+    assert yf_symbol(Market.US, "AAPL") == "AAPL"
+    assert yf_symbol(Market.CRYPTO, "BTC-USD") == "BTC-USD"
 
 
 def _scheduler(cfg, db, engine):
