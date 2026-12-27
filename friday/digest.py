@@ -70,7 +70,12 @@ def build_digest(db: DB, cfg: Config, engine) -> str:
                 any_pos = True
                 continue
             gain = p.qty * (last - p.avg_price)
-            cur = "₹" if m == Market.IN else ("$" if m != Market.CRYPTO else "$")
+            if m == Market.IN:
+                cur = "₹"
+            elif m == Market.UK:
+                cur = "£"
+            else:
+                cur = "$"
             lines.append(f"  {m.value} {sym} x{p.qty:g} bought {p.avg_price:.2f}, last {last:.2f} "
                          f"({cur}{gain:+,.2f})")
             any_pos = True

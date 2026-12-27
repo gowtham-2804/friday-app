@@ -23,6 +23,8 @@ WATCHLIST: dict[Market, list[str]] = {
     Market.CRYPTO: ["BTC-USD", "ETH-USD", "BNB-USD", "SOL-USD", "XRP-USD",
                     "ADA-USD", "DOGE-USD", "AVAX-USD", "LINK-USD", "DOT-USD",
                     "LTC-USD", "ATOM-USD"],
+    Market.UK: ["BP", "SHEL", "HSBA", "GSK", "AZN", "UNVR", "RIO", "BARC",
+                "BT", "VOD", "MCS", "DGE"],
 }
 
 # Watch-only universe (20 per market): mid- and small caps included.
@@ -39,6 +41,8 @@ WATCH_EXTRA: dict[Market, list[str]] = {
                     "NEAR-USD", "ARB-USD", "OP-USD", "SUI-USD", "INJ-USD", "TIA-USD",
                     "SEI-USD", "PEPE-USD", "WIF-USD", "FLOKI-USD", "SAND-USD",
                     "AXS-USD", "MANA-USD", "THETA-USD"],
+    Market.UK: ["BHP", "AAL", "REL", "NXT", "EZJ", "IAG", "SMT", "IFG", "CCH", "RRS",
+                "EXPN", "FRES", "GLEN", "TSCO", "CRDA", "AV", "RR", "IHG", "PLUS", "PRU"],
 }
 
 
@@ -57,6 +61,8 @@ def yf_symbol(market: Market, symbol: str) -> str:
     """Map an internal symbol to the Yahoo Finance ticker."""
     if market == Market.IN:
         return symbol + ".NS"
+    if market == Market.UK:
+        return symbol + ".L"
     if market == Market.CRYPTO:
         return symbol  # already like BTC-USD
     return symbol

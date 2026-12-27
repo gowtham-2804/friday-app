@@ -1,5 +1,5 @@
 # FRIDAY (core)
-Fully automated, **paper-only** trading system for India (NSE), US and **crypto** markets.
+Fully automated, **paper-only** trading system for India (NSE), US, UK (LSE) and **crypto** markets.
 Crypto markets trade 24/7, so the data agent runs around the clock for them while the
 stock jobs respect their sessions.
 
@@ -15,23 +15,27 @@ stock jobs respect their sessions.
     python main.py kill         # kill switch ON (blocks new buys)
     python main.py unkill
     python main.py resume       # clear a risk halt
+    python main.py analytics   # portfolio + trade journal report
     python main.py run          # start the always-on scheduler
 
 ## Design
-- `friday/models.py`: `Market` (IN / US / CRYPTO), `Side`, `OrderIntent`.
+- `friday/models.py`: `Market` (IN / US / CRYPTO / UK), `Side`, `OrderIntent`.
 - `friday/engine.py`: hard-coded risk rules (no AI): mandatory stop-loss, position size,
   max open trades, per-market and global daily loss limits, kill switch, risk halt,
   and stop-loss monitoring that force-closes positions when the market hits the stop.
 - `friday/brokers/`: common interface; `paper.py` simulator (positions and stops persist
-  in the database), `alpaca.py` paper API for US stocks. India and crypto use the simulator.
-- `friday/core.py` + `friday/scheduler.py`: the always-on job scheduler — 55 agents in
+  in the database), `alpaca.py` paper API for US stocks. India, UK and crypto use the simulator.
+- `friday/core.py` + `friday/scheduler.py`: the always-on job scheduler — 72 agents in
   total: 17 per market (data, news, research, signals, summary, heartbeat, stop-monitor,
   price-check, trend-scan, sentiment-check, pnl-report, position-audit, news-pulse,
   risk-scan, scoreboard, gap-report, research-digest) plus shared core/heartbeat/risk/
-  weekly-digest agents. Stock jobs run in their sessions (IST / New York); crypto jobs
+  weekly-digest agents. Stock jobs run in their sessions (IST / New York / London); crypto jobs
   run 24/7. Agent crashes raise a critical alert, not a crash.
 - `friday/agents/`: data (prices + stop checks), news, research scoring (offline VADER by
   default, optional Gemini/Anthropic), signals (sentiment + trend).
+- `friday/analytics.py`: portfolio analytics and trade journal — valuation across markets,
+  win rate / expectancy of closed trades, FRIDAY vs buy-and-hold benchmark, and a per-market
+  risk summary. Read-only: it never trades. Run with `python main.py analytics`.
 
 ## Keyless commands
     python main.py prices | news | research | signals | backtest
@@ -74,11 +78,17 @@ engine: its own risk limits (`CRYPTO_MAX_*` in .env, in USD), 24/7 data collecti
 same stop-loss and sentiment rules. Set `CRYPTO_MAX_POSITION_VALUE` etc. to your comfort
 level — crypto is always "open", so FRIDAY watches it around the clock.
 
+## UK (LSE)
+The UK is a fourth market in the same engine: its own risk limits (`UK_MAX_*` in .env, in
+GBP), LSE session hours (Mon–Fri 08:00–16:30 London), 12 traded + 20 watch-only symbols
+(Yahoo tickers carry the `.L` suffix), and GBP→INR conversion via `GBPINR` for the global
+loss guard. It uses the same paper simulator, stop-loss and sentiment rules as the others.
+
 ## Scan universe
 FRIDAY scans a broad universe in every market: 12 traded symbols plus 20 watch-only
-symbols (mid- and small caps included) per market — 32 symbols per market, ~96 total.
-The data, news and research agents cover the full list; only the traded tier can be
-bought or sold. Turn the watch-only tier off with `WATCH_EXTRA=false` in .env.
+symbols (mid- and small caps included) per market — 32 symbols per market, ~128 total
+(4 markets). The data, news and research agents cover the full list; only the traded tier
+can be bought or sold. Turn the watch-only tier off with `WATCH_EXTRA=false` in .env.
 
 ## 24/7 on a server
 See deploy/DEPLOY.md. The server runs `python main.py serve`; the laptop app connects with

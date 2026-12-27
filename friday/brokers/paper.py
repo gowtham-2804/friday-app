@@ -105,7 +105,8 @@ class PaperBroker(Broker):
     def _last_price(self, symbol: str) -> float:
         # Prefer the last price we stored for this symbol; fall back to cost basis.
         if self.db is not None:
-            for market in ("IN", "US", "CRYPTO"):
+            from ..models import Market
+            for market in [m.value for m in Market]:
                 rows = self.db._query(
                     "SELECT price FROM prices WHERE market=? AND symbol=? ORDER BY id DESC LIMIT 1",
                     (market, symbol))

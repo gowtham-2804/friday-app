@@ -43,10 +43,11 @@ class Config:
     paper_trading: bool = True
     db_path: str = "friday.db"
     usdinr: float = 88.0
+    gbpinr: float = 105.0
     global_daily_loss_inr: float = 5000.0
     stop_loss_max_pct: float = 0.05
 
-    # per-market limits (native currency: INR for IN, USD for US and CRYPTO)
+    # per-market limits (native currency: INR for IN, USD for US/CRYPTO, GBP for UK)
     in_max_position_value: float = 50000.0
     in_max_open_trades: int = 5
     in_max_daily_loss: float = 3000.0
@@ -56,6 +57,9 @@ class Config:
     crypto_max_position_value: float = 100.0
     crypto_max_open_trades: int = 3
     crypto_max_daily_loss: float = 10.0
+    uk_max_position_value: float = 400.0
+    uk_max_open_trades: int = 5
+    uk_max_daily_loss: float = 30.0
 
     # brokers
     use_alpaca: bool = False
@@ -79,6 +83,7 @@ class Config:
     cost_in_pct: float = 0.0025
     cost_us_pct: float = 0.001
     cost_crypto_pct: float = 0.002
+    cost_uk_pct: float = 0.0015
 
     # alerts
     telegram_token: str = ""
@@ -99,6 +104,8 @@ class Config:
             return self.in_max_position_value, self.in_max_open_trades, self.in_max_daily_loss
         if m == "CRYPTO":
             return self.crypto_max_position_value, self.crypto_max_open_trades, self.crypto_max_daily_loss
+        if m == "UK":
+            return self.uk_max_position_value, self.uk_max_open_trades, self.uk_max_daily_loss
         return self.us_max_position_value, self.us_max_open_trades, self.us_max_daily_loss
 
     def cost_for(self, market: str) -> float:
@@ -107,10 +114,14 @@ class Config:
             return self.cost_in_pct
         if m == "CRYPTO":
             return self.cost_crypto_pct
+        if m == "UK":
+            return self.cost_uk_pct
         return self.cost_us_pct
 
-    def to_inr(self, amount_usd: float) -> float:
-        return amount_usd * self.usdinr
+    def to_inr(self, amount: float, currency: str = "USD") -> float:
+        if currency.upper() == "GBP":
+            return amount * self.gbpinr
+        return amount * self.usdinr
 
 
 def load_config(path: str = ".env") -> Config:
@@ -123,6 +134,7 @@ def load_config(path: str = ".env") -> Config:
         paper_trading=_b(g("PAPER_TRADING"), True),
         db_path=g("DB_PATH", "friday.db"),
         usdinr=_f(g("USDINR"), 88.0),
+        gbpinr=_f(g("GBPINR"), 105.0),
         global_daily_loss_inr=_f(g("GLOBAL_DAILY_LOSS_INR"), 5000.0),
         stop_loss_max_pct=_f(g("STOP_LOSS_MAX_PCT"), 0.05),
         in_max_position_value=_f(g("IN_MAX_POSITION_VALUE"), 50000.0),
@@ -134,6 +146,9 @@ def load_config(path: str = ".env") -> Config:
         crypto_max_position_value=_f(g("CRYPTO_MAX_POSITION_VALUE"), 100.0),
         crypto_max_open_trades=_i(g("CRYPTO_MAX_OPEN_TRADES"), 3),
         crypto_max_daily_loss=_f(g("CRYPTO_MAX_DAILY_LOSS"), 10.0),
+        uk_max_position_value=_f(g("UK_MAX_POSITION_VALUE"), 400.0),
+        uk_max_open_trades=_i(g("UK_MAX_OPEN_TRADES"), 5),
+        uk_max_daily_loss=_f(g("UK_MAX_DAILY_LOSS"), 30.0),
         use_alpaca=_b(g("USE_ALPACA")),
         alpaca_key=g("ALPACA_KEY"),
         alpaca_secret=g("ALPACA_SECRET"),
@@ -149,6 +164,7 @@ def load_config(path: str = ".env") -> Config:
         cost_in_pct=_f(g("COST_IN_PCT"), 0.0025),
         cost_us_pct=_f(g("COST_US_PCT"), 0.001),
         cost_crypto_pct=_f(g("COST_CRYPTO_PCT"), 0.002),
+        cost_uk_pct=_f(g("COST_UK_PCT"), 0.0015),
         telegram_token=g("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=g("TELEGRAM_CHAT_ID"),
         email_user=g("EMAIL_USER"),

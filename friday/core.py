@@ -8,7 +8,7 @@ Agent roster: 17 agents per market (data, news, research, signals, summary,
 heartbeat, stop-monitor, price-check, trend-scan, sentiment-check, pnl-report,
 position-audit, news-pulse, risk-scan, scoreboard, gap-report, research-digest)
 plus shared agents (heartbeat, core-alive, risk-monitor, weekly-digest, telegram)
-— 55 agents in total without Telegram configured.
+— 72 agents in total (4 markets) without Telegram configured.
 """
 
 from __future__ import annotations

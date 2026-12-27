@@ -73,10 +73,13 @@ class Engine:
         """Sum of every market's day P&L, converted to INR for the global guard."""
         total = 0.0
         for m in Market:
+            pnl = self._day_pnl(m)
             if m == Market.IN:
-                total += self._day_pnl(m)
+                total += pnl
+            elif m == Market.UK:
+                total += self.cfg.to_inr(pnl, "GBP")
             else:
-                total += self.cfg.to_inr(self._day_pnl(m))
+                total += self.cfg.to_inr(pnl)
         return total
 
     # ---------- submission ----------

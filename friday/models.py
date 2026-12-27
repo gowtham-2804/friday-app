@@ -13,6 +13,7 @@ class Market(enum.Enum):
     IN = "IN"
     US = "US"
     CRYPTO = "CRYPTO"
+    UK = "UK"
 
     def __str__(self) -> str:  # prints as the plain code, e.g. "IN"
         return self.value

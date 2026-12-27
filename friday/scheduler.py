@@ -24,6 +24,7 @@ _SESSIONS = {
     # (open, close, tz) in the market's own timezone
     Market.IN: ("09:15", "15:30", "Asia/Kolkata"),
     Market.US: ("09:30", "16:00", "America/New_York"),
+    Market.UK: ("08:00", "16:30", "Europe/London"),
 }
 
 
