@@ -371,3 +371,22 @@ def test_dashboard_write(cfg, db, engine, monkeypatch, tmp_path):
     assert "dashboard.html written" in result
     html = (tmp_path / "dashboard.html").read_text(encoding="utf-8")
     assert "RELIANCE" in html and "FRIDAY" in html
+
+
+def test_local_source_snapshot(cfg, db, engine):
+    """The API snapshot must survive agent-state rows in the database."""
+    from friday.api import LocalSource
+
+    db.set_state_json("agent:IN-data", {"ok": True, "runs": 5})
+    db.set_state_json("agent:CRYPTO-data", {"ok": True, "runs": 1})
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    db.record_prices("IN", {"RELIANCE": 105.0})
+    snap = LocalSource(cfg, db, engine, live=True).snapshot()
+    assert snap["alive"] is True
+    assert snap["agents"]["IN-data"]["runs"] == 5
+    assert snap["agents"]["CRYPTO-data"]["ok"] is True
+    assert snap["last_prices"]["IN:RELIANCE"] == 105.0
+    assert snap["positions"]["IN"]["RELIANCE"]["stop"] == 95.0
+    reply = LocalSource(cfg, db, engine, live=True).command("status")
+    assert "kill switch off" in reply
+    assert "agents" in LocalSource(cfg, db, engine, live=True).snapshot()

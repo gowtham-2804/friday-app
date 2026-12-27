@@ -49,10 +49,10 @@ class LocalSource:
             "halted": self.engine.halted,
             "positions": positions,
             "last_prices": last_prices,
-            "agents": {k[len("agent:"):]: self.db.get_state_json(k)
-                       for k in self.db._query(
+            "agents": {row["key"][len("agent:"):]: self.db.get_state_json(row["key"])
+                       for row in self.db._query(
                            "SELECT key FROM state WHERE key LIKE 'agent:%'")
-                       if k["key"].startswith("agent:")},
+                       if row["key"].startswith("agent:")},
             "portfolio": portfolio_text(self.engine),
             "orders": self.db.recent("orders", 10),
             "alerts": [e for e in self.db.recent("events", 10) if e[2] in ("warn", "critical")],
