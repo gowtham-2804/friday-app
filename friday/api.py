@@ -55,6 +55,7 @@ class LocalSource:
                        if row["key"].startswith("agent:")},
             "portfolio": portfolio_text(self.engine),
             "orders": self.db.recent("orders", 10),
+            "trades": self.db.recent("trades", 10),
             "alerts": [e for e in self.db.recent("events", 10) if e[2] in ("warn", "critical")],
         }
 
@@ -65,7 +66,8 @@ class LocalSource:
         return build_briefing(self.db, self.engine)
 
     def why(self, text: str = "") -> str:
-        return "Ask me: status, positions, profit, alerts, kill switch, stop loss, progress."
+        return ("Ask me: status, positions, profit, alerts, kill switch, stop loss, "
+                "progress, agents, brief me. Type a command or speak it after a clap.")
 
     def _handle_command(self, text: str) -> str:
         text = text.strip().lower()

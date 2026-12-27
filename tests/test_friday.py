@@ -403,6 +403,134 @@ def test_local_source_snapshot(cfg, db, engine):
     assert "agents" in LocalSource(cfg, db, engine, live=True).snapshot()
 
 
+def test_snapshot_includes_trades(cfg, db, engine):
+    """The snapshot must carry closed trades so the progress command works."""
+    from friday.api import LocalSource
+
+    # Close a trade so there is something to count.
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    db.record_prices("IN", {"RELIANCE": 89.0})  # stop hits -> stop-out sell
+    engine.check_stops(Market.IN, {"RELIANCE": 89.0})
+
+    snap = LocalSource(cfg, db, engine, live=True).snapshot()
+    assert "trades" in snap
+    assert len(snap["trades"]) == 1
+
+
+def test_progress_command_counts_trades(cfg, db, engine):
+    """The assistant 'progress' command must report the real closed-trade count."""
+    from friday.api import LocalSource
+    from friday.assistant import Assistant
+
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    db.record_prices("IN", {"RELIANCE": 89.0})
+    engine.check_stops(Market.IN, {"RELIANCE": 89.0})
+
+    src = LocalSource(cfg, db, engine, live=True)
+    asst = Assistant(src.snapshot, src.command, src.briefing, src.why,
+                     lambda: "", lambda: None)
+    reply = asst.ask("progress")
+    assert "1 trades closed" in reply
+    assert "1 orders logged" in reply or "2 orders logged" in reply
+
+
+def test_config_command(cfg, db, engine, capsys):
+    """The config command renders the effective limits, costs and FX."""
+    import main
+    main.cmd_config(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY configuration" in out
+    assert "USDINR" in out and "GBPINR" in out
+    for m in Market:
+        assert m.value in out
+
+
+def test_trades_command(cfg, db, engine, capsys):
+    """The trades command lists closed trades with P&L."""
+    import main
+    # Close a trade via a stop-out.
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    db.record_prices("IN", {"RELIANCE": 89.0})
+    engine.check_stops(Market.IN, {"RELIANCE": 89.0})
+    main.cmd_trades(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY closed trades" in out
+    assert "RELIANCE" in out
+    assert "P&L" in out
+
+
+def test_next_open_crypto_and_stock():
+    from datetime import datetime, timezone
+    from friday.scheduler import next_open
+    # Crypto is always open -> no next-open time.
+    assert next_open(Market.CRYPTO) is None
+    # A stock market always has a next open within a week.
+    nxt = next_open(Market.US)
+    assert nxt is not None
+    assert nxt > datetime.now(timezone.utc)
+
+
+def test_markets_command(cfg, db, engine, capsys):
+    """The markets command renders status for every market."""
+    import main
+    main.cmd_markets(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY market status" in out
+    for m in Market:
+        assert m.value in out
+    assert "crypto trades 24/7" in out
+
+
+def test_scoreboard_command(cfg, db, engine, capsys):
+    """The scoreboard command renders recorded rows and an empty-state message."""
+    import main
+    # Empty state first.
+    main.cmd_scoreboard(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY scoreboard" in out
+    assert "no scoreboard rows yet" in out
+    # With a recorded row.
+    db.record_scoreboard("2026-12-27", "IN", 1.5, 0.5)
+    main.cmd_scoreboard(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "2026-12-27" in out
+    assert "IN" in out
+
+
+def test_watchlist_command(cfg, db, engine, capsys):
+    """The watchlist command shows traded and watch-only tiers per market."""
+    import main
+    main.cmd_watchlist(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY scan universe" in out
+    for m in Market:
+        assert m.value in out
+    assert "traded:" in out
+
+
+def test_positions_shows_unrealized(cfg, db, engine, capsys):
+    """The positions command shows unrealised P&L against the last price."""
+    import main
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    db.record_prices("IN", {"RELIANCE": 110.0})
+    main.cmd_positions(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "RELIANCE" in out
+    assert "unrealised +50.00" in out  # 5 x (110 - 100)
+
+
+def test_analytics_days_option(cfg, db, engine, capsys):
+    """The analytics command honours the --days journal window."""
+    import main
+    main.OPTIONS["days"] = 7
+    try:
+        main.cmd_analytics(cfg, db, None, engine)
+        out = capsys.readouterr().out
+        assert "TRADE JOURNAL (last 7d)" in out
+    finally:
+        main.OPTIONS["days"] = 30
+
+
 # -------------------------------------------------------------------------- roster
 
 from friday.core import build_scheduler  # noqa: E402

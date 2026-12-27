@@ -77,8 +77,6 @@ class Assistant:
 
     def _safe_snapshot(self) -> dict | None:
         try:
-            snap = self.snapshot_fn()
-            # LocalSource snapshot has no agent keys; agent states live in the DB.
-            return snap
+            return self.snapshot_fn()
         except Exception:
             return None

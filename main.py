@@ -25,7 +25,7 @@ from friday.report import build_report
 from friday.sentiment_check import analyse, format_report, observations
 from friday.notify import Notifier
 from friday.telegram import Telegram, TelegramChannel, portfolio_text
-from friday.scheduler import is_open
+from friday.scheduler import is_open, next_open
 from friday.agents.data_agent import DataAgent
 from friday.agents.news import get_headlines
 from friday.analytics import render as analytics_render
@@ -202,9 +202,19 @@ def cmd_positions(cfg, db, notifier, engine):
         b = engine.brokers[m]
         pos = b.get_positions()
         print(f"\n{m.value}  today's P&L: {b.day_pnl():+.2f}")
+        prices = db.last_prices(m.value)
         for sym, p in pos.items():
             stop = getattr(b, "stops", {}).get(sym)
-            print(f"  {sym:11} qty {p.qty:>4}  avg {p.avg_price:>10.2f}  stop {stop if stop else '-'}")
+            last = prices.get(sym)
+            if last is not None:
+                unreal = p.qty * (last - p.avg_price)
+                last_s = f"{last:>10.2f}"
+                unreal_s = f"  unrealised {unreal:+,.2f}"
+            else:
+                last_s = f"{'-':>10}"
+                unreal_s = ""
+            print(f"  {sym:11} qty {p.qty:>4}  avg {p.avg_price:>10.2f}  "
+                  f"last {last_s}  stop {stop if stop else '-'}{unreal_s}")
         if not pos:
             print("  (no open positions)")
 
@@ -292,7 +302,91 @@ def cmd_report(cfg, db, notifier, engine):
 
 
 def cmd_analytics(cfg, db, notifier, engine):
-    print(analytics_render(cfg, db, engine))
+    days = int(OPTIONS.get("days", 30))
+    print(analytics_render(cfg, db, engine, days))
+
+
+def cmd_config(cfg, db, notifier, engine):
+    """Show the effective configuration so you can verify .env is loaded."""
+    print("FRIDAY configuration")
+    print("=" * 44)
+    print(f"paper trading: {'on' if cfg.paper_trading else 'OFF (live not implemented)'}")
+    print(f"database: {cfg.db_path}")
+    print(f"watch extra (prices+news, never traded): {'on' if cfg.watch_extra else 'off'}")
+    print(f"FX: USDINR={cfg.usdinr:.2f}  GBPINR={cfg.gbpinr:.2f}  "
+          f"global daily loss limit {cfg.global_daily_loss_inr:,.0f} INR")
+    print(f"stop-loss max: {cfg.stop_loss_max_pct * 100:.0f}%")
+    print("\nper-market limits and costs (native currency):")
+    print(f"{'market':7} {'max position':>14} {'max open':>9} {'max daily loss':>15} {'cost':>8}")
+    for m in Market:
+        max_pos, max_open, max_loss = cfg.limits_for(m.value)
+        print(f"{m.value:7} {max_pos:>14,.0f} {max_open:>9} {max_loss:>15,.0f} "
+              f"{cfg.cost_for(m.value) * 100:>7.2f}%")
+    print("\nsignal rules:")
+    print(f"  SMA {cfg.signal_sma_days}d, stop {cfg.signal_stop_pct * 100:.0f}%, "
+          f"buy sentiment >= {cfg.signal_buy_sentiment:.2f}, "
+          f"min headlines {cfg.signal_min_headlines}")
+    print("\nalert channels:")
+    ch = []
+    if cfg.telegram_token and cfg.telegram_chat_id:
+        ch.append("telegram")
+    if cfg.email_user and cfg.email_password:
+        ch.append("email")
+    if cfg.healthcheck_url:
+        ch.append("healthchecks.io")
+    print("  " + (", ".join(ch) if ch else "(none: alerts stay in the database)"))
+
+
+def cmd_trades(cfg, db, notifier, engine):
+    """Show recent closed trades with their P&L."""
+    db.backfill_trades()
+    rows = db.recent("trades", 20)
+    print("FRIDAY closed trades (newest first)")
+    print("=" * 44)
+    if not rows:
+        print("  (none yet)")
+        return
+    wins = sum(1 for r in rows if float(r[6]) > 0)
+    print(f"  {len(rows)} shown, {wins} winners")
+    print()
+    for r in rows:
+        # row: id, ts, market, symbol, qty, entry, exit, pnl, reason
+        _id, ts, market, sym, qty, entry, exit, pnl, reason = r
+        when = str(ts)[5:16].replace("T", " ")
+        print(f"  {when}  {market:6} {sym:11} x{qty:<5}  entry {entry:>9.2f}  "
+              f"exit {exit:>9.2f}  P&L {pnl:>+10.2f}  {str(reason)[:40]}")
+
+
+def cmd_scoreboard(cfg, db, notifier, engine):
+    """Show the FRIDAY-vs-buy&hold scoreboard recorded by the scoreboard agent."""
+    rows = db.scoreboard_rows(days=30)
+    print("FRIDAY scoreboard (FRIDAY P&L vs equal-weight buy&hold)")
+    print("=" * 52)
+    if not rows:
+        print("  (no scoreboard rows yet — the scoreboard agent runs hourly during sessions)")
+        return
+    print(f"{'day':12} {'market':7} {'FRIDAY':>10} {'buy&hold':>10} {'diff':>10}")
+    for r in rows:
+        day, market, friday, hold = r[0], r[1], float(r[2]), float(r[3])
+        print(f"{str(day)[:10]:12} {market:7} {friday:>+9.2f}% {hold:>+9.2f}% "
+              f"{friday - hold:>+9.2f}%")
+
+
+def cmd_watchlist(cfg, db, notifier, engine):
+    """Show the scan universe per market: traded tier and watch-only tier."""
+    from friday.watchlist import WATCHLIST, WATCH_EXTRA
+    print("FRIDAY scan universe")
+    print("=" * 44)
+    for m in Market:
+        traded = WATCHLIST.get(m, [])
+        watch = WATCH_EXTRA.get(m, [])
+        print(f"\n{m.value} — {len(traded)} traded, {len(watch)} watch-only "
+              f"({len(traded) + len(watch)} total)")
+        print(f"  traded:     {', '.join(traded)}")
+        if cfg.watch_extra:
+            print(f"  watch-only: {', '.join(watch)}")
+        else:
+            print("  watch-only: (off — set WATCH_EXTRA=true in .env to enable)")
 
 
 def cmd_lab(cfg, db, notifier, engine):
@@ -486,20 +580,45 @@ def cmd_holidays(cfg, db, notifier, engine):
             print("  (no upcoming closures)")
 
 
+def cmd_markets(cfg, db, notifier, engine):
+    """Show each market's live status and when it next opens."""
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    print("FRIDAY market status")
+    print("=" * 44)
+    for m in Market:
+        if m == Market.CRYPTO:
+            print(f"\n{m.value} — open now (crypto trades 24/7)")
+            continue
+        op = is_open(m, now=now)
+        status = "OPEN now" if op else "closed"
+        nxt = next_open(m, now=now)
+        if op:
+            nxt_str = "—"
+        elif nxt is not None:
+            nxt_str = f"next opens {nxt.astimezone().strftime('%a %H:%M')}"
+        else:
+            nxt_str = "next opens (unknown)"
+        print(f"\n{m.value} — {status}  |  {nxt_str}")
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("yfinance").setLevel(logging.CRITICAL)   # we handle missing Yahoo data ourselves; keep the log readable
     ap = argparse.ArgumentParser(prog="friday")
-    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume"])
+    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "config", "trades", "markets", "scoreboard", "watchlist", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume"])
     ap.add_argument("arg", nargs="?", help="for 'autostart': on | off | status")
     ap.add_argument("--minimized", action="store_true", help="app: start minimised, listening in the background")
     ap.add_argument("--server", default="", help="app: connect to a FRIDAY server, e.g. http://100.x.y.z:8765")
+    ap.add_argument("--days", type=int, default=30, help="analytics: trade-journal window in days (default 30)")
     a = ap.parse_args()
-    OPTIONS.update(minimized=a.minimized, server=a.server)
+    OPTIONS.update(minimized=a.minimized, server=a.server, days=a.days)
     if a.cmd == "autostart":
         sys.exit(cmd_autostart(a.arg or "status"))
     cfg, db, notifier, engine = build()
     {"run": cmd_run, "demo": cmd_demo, "prices": cmd_prices, "news": cmd_news, "research": cmd_research, "signals": cmd_signals, "backtest": cmd_backtest, "positions": cmd_positions, "sweep": cmd_sweep, "telegram-setup": cmd_telegram_setup, "alert-test": cmd_alert_test, "report": cmd_report, "lab": cmd_lab, "sentiment-check": cmd_sentiment_check, "dashboard": cmd_dashboard, "digest": cmd_digest, "doctor": cmd_doctor, "serve": cmd_serve, "app": cmd_app, "voice-test": cmd_voice_test, "clap-calibrate": cmd_clap_calibrate, "status": cmd_status,
      "kill": lambda *x: engine.set_kill(True), "unkill": lambda *x: engine.set_kill(False),
      "resume": lambda *x: engine.resume(), "analytics": cmd_analytics,
-     "holidays": cmd_holidays}[a.cmd](cfg, db, notifier, engine)
+     "holidays": cmd_holidays, "config": cmd_config, "trades": cmd_trades,
+     "markets": cmd_markets, "scoreboard": cmd_scoreboard,
+     "watchlist": cmd_watchlist}[a.cmd](cfg, db, notifier, engine)
