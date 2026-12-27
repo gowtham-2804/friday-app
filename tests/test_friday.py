@@ -390,3 +390,65 @@ def test_local_source_snapshot(cfg, db, engine):
     reply = LocalSource(cfg, db, engine, live=True).command("status")
     assert "kill switch off" in reply
     assert "agents" in LocalSource(cfg, db, engine, live=True).snapshot()
+
+
+# -------------------------------------------------------------------------- roster
+
+from friday.core import build_scheduler  # noqa: E402
+
+
+def _scheduler(cfg, db, engine):
+    notifier = StubNotifier(db)
+    return build_scheduler(cfg, db, notifier, engine), notifier
+
+
+def test_agent_roster_size(cfg, db, engine):
+    """17 agents per market across IN/US/CRYPTO plus shared agents = 55 total."""
+    sch, _ = _scheduler(cfg, db, engine)
+    names = [j.name for j in sch.jobs]
+    assert len(names) == len(set(names)), "agent names must be unique"
+    assert 50 <= len(names) <= 60
+    for m in Market:
+        market_jobs = [n for n in names if n.startswith(f"{m.value}-")]
+        assert len(market_jobs) == 17, f"{m.value} should have 17 agents, got {len(market_jobs)}"
+    assert "heartbeat" in names and "core-alive" in names
+    assert "risk-monitor" in names and "weekly-digest" in names
+
+
+def test_new_agents_run_offline(cfg, db, engine):
+    """Every non-network agent fn must run cleanly against a live in-memory engine."""
+    sch, _ = _scheduler(cfg, db, engine)
+    network_jobs = {"IN-data", "US-data", "CRYPTO-data", "IN-research", "US-research",
+                    "CRYPTO-research", "IN-signals", "US-signals", "CRYPTO-signals",
+                    "IN-news", "US-news", "CRYPTO-news",
+                    "IN-news-pulse", "US-news-pulse", "CRYPTO-news-pulse"}
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    db.record_prices("IN", {"RELIANCE": 105.0, "TCS": 4000.0})
+    db.record_sentiment("IN", "RELIANCE", 0.6, "bullish", "test", 4)
+    for job in sch.jobs:
+        if job.name in network_jobs:
+            continue
+        detail = job.fn()  # must not raise
+        assert isinstance(detail, str)
+        assert detail != "" or job.name == "core-alive"
+
+
+def test_stop_monitor_hits_stop(cfg, db, engine):
+    sch, _ = _scheduler(cfg, db, engine)
+    engine.submit(intent(qty=10, price=100.0, stop=95.0))
+    db.record_prices("IN", {"RELIANCE": 89.0})
+    job = next(j for j in sch.jobs if j.name == "IN-stop-monitor")
+    assert "1 stop(s) hit" in job.fn()
+    assert engine.brokers[Market.IN].get_positions() == {}
+
+
+def test_position_audit_and_risk_scan(cfg, db, engine):
+    sch, _ = _scheduler(cfg, db, engine)
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    audit = next(j for j in sch.jobs if j.name == "IN-position-audit")
+    assert "1 position(s)" in audit.fn()
+    risk = next(j for j in sch.jobs if j.name == "IN-risk-scan")
+    assert "limits OK" in risk.fn()
+    engine.set_kill(True)
+    assert "kill switch ON" in risk.fn()
+    engine.set_kill(False)

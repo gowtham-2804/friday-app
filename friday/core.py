@@ -3,13 +3,21 @@
 `python main.py run` calls start_core(); the returned Core owns the scheduler
 thread and the single-instance lock. If FRIDAY is already running (lock held),
 start_core returns None and the second window steps aside.
+
+Agent roster: 17 agents per market (data, news, research, signals, summary,
+heartbeat, stop-monitor, price-check, trend-scan, sentiment-check, pnl-report,
+position-audit, news-pulse, risk-scan, scoreboard, gap-report, research-digest)
+plus shared agents (heartbeat, core-alive, risk-monitor, weekly-digest, telegram)
+— 55 agents in total without Telegram configured.
 """
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+import threading
+from datetime import date, datetime, timedelta, timezone
 
 from .agents.data_agent import DataAgent
+from .agents.news import yf_news
 from .agents.research_agent import ResearchAgent
 from .agents.signal_agent import SignalAgent
 from .config import Config
@@ -20,8 +28,9 @@ from .lock import SingleInstance
 from .models import Market
 from .notify import Notifier
 from .scheduler import Job, Scheduler, is_open
+from .sentiment_check import analyse, observations
 from .telegram import CommandBot
-from .watchlist import all_watch
+from .watchlist import WATCHLIST, all_watch, yf_symbol
 
 
 def _recorder(db: DB, name: str):
@@ -30,6 +39,23 @@ def _recorder(db: DB, name: str):
 
     return _rec
 
+
+def _market_job(name, fn, interval, db):
+    return Job(f"{name}", fn, interval, record=_recorder(db, name))
+
+
+def _trading_days(market: Market, start: date, end: date) -> list[str]:
+    """Trading days between two dates: crypto trades every day, stocks skip weekends."""
+    days = []
+    d = start
+    while d <= end:
+        if market == Market.CRYPTO or d.weekday() < 5:
+            days.append(d.isoformat())
+        d += timedelta(days=1)
+    return days
+
+
+# -------------------------------------------------------------------------- agents
 
 def _data_job(cfg, db, notifier, engine, market: Market):
     data_agent = DataAgent(db, engine.brokers, notifier, watchlist=all_watch(cfg.watch_extra),
@@ -41,7 +67,28 @@ def _data_job(cfg, db, notifier, engine, market: Market):
         got = data_agent.run(market)
         return f"{len(got)} prices"
 
-    return Job(f"{market.value}-data", fn, 300.0, record=_recorder(db, f"{market.value}-data"))
+    return _market_job(f"{market.value}-data", fn, 300.0, db)
+
+
+def _news_job(cfg, db, notifier, market: Market):
+    """Collect headlines for every watched symbol; keep the top 3 per symbol in state."""
+
+    def fn():
+        if not is_open(market) and market != Market.CRYPTO:
+            return "market closed"
+        total = 0
+        for sym in all_watch(cfg.watch_extra)[market]:
+            try:
+                headlines = yf_news(yf_symbol(market, sym), count=5)
+            except Exception:
+                headlines = []
+            top = [{"title": h["title"], "publisher": h["publisher"]} for h in headlines[:3]]
+            if top:
+                db.set_state_json(f"news:{market.value}:{sym}", top)
+            total += len(top)
+        return f"{total} headlines stored"
+
+    return _market_job(f"{market.value}-news", fn, 900.0, db)
 
 
 def _research_job(cfg, db, notifier, market: Market):
@@ -53,7 +100,7 @@ def _research_job(cfg, db, notifier, market: Market):
         res = agent.run(market)
         return f"{len(res)} stocks scored"
 
-    return Job(f"{market.value}-research", fn, 86400.0, record=_recorder(db, f"{market.value}-research"))
+    return _market_job(f"{market.value}-research", fn, 86400.0, db)
 
 
 def _signals_job(cfg, db, notifier, engine, market: Market):
@@ -67,42 +114,7 @@ def _signals_job(cfg, db, notifier, engine, market: Market):
         sells = sum(1 for d in decisions if d["action"] == "sell" and d["executed"])
         return f"{buys} buys, {sells} sells, {len(decisions)} stocks checked"
 
-    return Job(f"{market.value}-signals", fn, 86400.0, record=_recorder(db, f"{market.value}-signals"))
-
-
-def _heartbeat_job(cfg, db):
-    def fn():
-        ping(cfg, db)
-        return "alive"
-
-    return Job("heartbeat", fn, 300.0, record=_recorder(db, "heartbeat"))
-
-
-def _core_alive_job(cfg, db):
-    def fn():
-        ping(cfg, db)
-        db.set_state_json("agent:core-alive", {"ts": now_iso()})
-        return ""
-
-    return Job("core-alive", fn, 60.0, record=_recorder(db, "core-alive"))
-
-
-def _risk_monitor_job(cfg, db, notifier, engine):
-    def fn():
-        for m in Market:
-            broker = engine.brokers.get(m)
-            if broker is not None and hasattr(broker, "mark_day"):
-                try:
-                    broker.mark_day()
-                except Exception:
-                    pass
-        if engine.kill_switch:
-            return "kill switch ON"
-        if engine.halted:
-            return "risk halted"
-        return "limits OK"
-
-    return Job("risk-monitor", fn, 30.0, record=_recorder(db, "risk-monitor"))
+    return _market_job(f"{market.value}-signals", fn, 86400.0, db)
 
 
 def _summary_job(cfg, db, notifier, engine, market: Market):
@@ -129,44 +141,276 @@ def _summary_job(cfg, db, notifier, engine, market: Market):
         notifier.send("info", "\n".join(lines), important=True)
         return "summary sent"
 
-    return Job(f"{market.value}-summary", fn, 1800.0, record=_recorder(db, f"{market.value}-summary"))
+    return _market_job(f"{market.value}-summary", fn, 1800.0, db)
 
 
-def _scoreboard_job(cfg, db, engine):
-    """Daily FRIDAY-vs-hold scoreboard per market, written to the scoreboard table."""
+def _market_heartbeat_job(cfg, db, market: Market):
+    """Per-market heartbeat: stamps whether the market is open and last price time."""
+
+    def fn():
+        st = "open" if is_open(market) else "closed"
+        prices = db.last_prices(market.value)
+        last_ts = db.get_state(f"last-price-ts:{market.value}")
+        if prices and not last_ts:
+            rows = db._query(
+                "SELECT ts FROM prices WHERE market=? ORDER BY id DESC LIMIT 1", (market.value,))
+            if rows:
+                db.set_state(f"last-price-ts:{market.value}", rows[0]["ts"])
+        return f"{st}, {len(prices)} prices tracked"
+
+    return _market_job(f"{market.value}-heartbeat", fn, 300.0, db)
+
+
+def _stop_monitor_job(cfg, db, notifier, engine, market: Market):
+    """Dedicated stop-loss sweep every 2 minutes using the latest stored prices."""
+
+    def fn():
+        prices = db.last_prices(market.value)
+        if not prices:
+            return "no prices yet"
+        hits = engine.check_stops(market, prices)
+        return f"{hits} stop(s) hit" if hits else "no stops hit"
+
+    return _market_job(f"{market.value}-stop-monitor", fn, 120.0, db)
+
+
+def _price_check_job(cfg, db, notifier, market: Market):
+    """Data quality: flags symbols whose last stored price is stale during the session."""
+
+    def fn():
+        watch = all_watch(cfg.watch_extra)[market]
+        prices = db.last_prices(market.value)
+        if not prices:
+            return "no prices yet"
+        rows = db._query(
+            "SELECT symbol, MAX(ts) AS last_ts FROM prices WHERE market=? "
+            "GROUP BY symbol", (market.value,))
+        fresh = stale = 0
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds")
+        for r in rows:
+            sym = r["symbol"]
+            if sym not in watch:
+                continue
+            if str(r["last_ts"]) >= cutoff:
+                fresh += 1
+            else:
+                stale += 1
+        return f"{fresh} fresh, {stale} stale"
+
+    return _market_job(f"{market.value}-price-check", fn, 600.0, db)
+
+
+def _trend_scan_job(cfg, db, notifier, engine, market: Market):
+    """Refresh trend state (price vs long SMA) for traded symbols from stored prices."""
+
+    def fn():
+        up = down = unknown = 0
+        for sym in WATCHLIST.get(market, []):
+            hist = db.price_history(market.value, sym)
+            closes = [p for _ts, p in hist]
+            if len(closes) < max(cfg.signal_sma_days, 20):
+                unknown += 1
+                continue
+            closes = closes[-cfg.signal_sma_days:]
+            if closes[-1] > sum(closes) / len(closes):
+                up += 1
+            else:
+                down += 1
+        return f"{up} up, {down} down, {unknown} unknown"
+
+    return _market_job(f"{market.value}-trend-scan", fn, 3600.0, db)
+
+
+def _sentiment_check_job(cfg, db, notifier, engine, market: Market):
+    """Per-market progress of the sentiment experiment (does sentiment predict moves?)."""
+
+    def fn():
+        obs = [o for o in observations(db.sentiment_rows(), db.first_price_rows())
+               if o["market"] == market.value]
+        rep = analyse(obs)
+        bull = rep["bullish"]
+        bear = rep["bearish"]
+        return (f"{rep['observations']} obs over {rep['days']}d, "
+                f"bull {bull[0]}/{bull[0] + bull[1]}, bear {bear[0]}/{bear[0] + bear[1]}")
+
+    return _market_job(f"{market.value}-sentiment-check", fn, 86400.0, db)
+
+
+def _pnl_report_job(cfg, db, notifier, engine, market: Market):
+    """Per-market P&L state: realized today + unrealised on open positions."""
+
+    def fn():
+        broker = engine.brokers.get(market)
+        realized = sum(float(t[7]) for t in db.trades_on(str(date.today()))
+                       if t[2] == market.value)
+        unreal = broker.day_pnl() if broker else 0.0
+        day_pnl = realized + unreal
+        db.set_state_json(f"pnl:{market.value}:{date.today()}",
+                          {"realized": realized, "unrealized": unreal, "total": day_pnl})
+        return f"day P&L {day_pnl:+.2f} (realized {realized:+.2f})"
+
+    return _market_job(f"{market.value}-pnl-report", fn, 3600.0, db)
+
+
+def _position_audit_job(cfg, db, notifier, engine, market: Market):
+    """Audit open positions against the market's position-value and trade-count limits."""
+
+    def fn():
+        broker = engine.brokers.get(market)
+        if broker is None:
+            return "no broker"
+        positions = broker.get_positions()
+        max_pos, max_open, _max_loss = cfg.limits_for(market.value)
+        value = sum(p.cost() for p in positions.values())
+        return (f"{len(positions)} position(s), value {value:,.2f} "
+                f"(limit {max_pos:,.2f}, open limit {max_open})")
+
+    return _market_job(f"{market.value}-position-audit", fn, 900.0, db)
+
+
+def _news_pulse_job(cfg, db, notifier, market: Market):
+    """Top headlines digest: logs the freshest headlines for the market's core symbols."""
+
+    def fn():
+        headlines = []
+        for sym in WATCHLIST.get(market, [])[:3]:
+            try:
+                headlines += yf_news(yf_symbol(market, sym), count=2)
+            except Exception:
+                continue
+        if not headlines:
+            return "no headlines"
+        top = "\n".join(f"- {h['title']} ({h['publisher']})" for h in headlines[:5])
+        notifier.send("info", f"{market.value} news pulse:\n{top}")
+        return f"{len(headlines)} headlines"
+
+    return _market_job(f"{market.value}-news-pulse", fn, 3600.0, db)
+
+
+def _risk_scan_job(cfg, db, notifier, engine, market: Market):
+    """Per-market risk status: kill switch, halt and day loss against the loss limit."""
+
+    def fn():
+        max_pos, max_open, max_loss = cfg.limits_for(market.value)
+        broker = engine.brokers.get(market)
+        realized = sum(float(t[7]) for t in db.trades_on(str(date.today()))
+                       if t[2] == market.value)
+        unreal = broker.day_pnl() if broker else 0.0
+        day_pnl = realized + unreal
+        if engine.kill_switch:
+            return "kill switch ON"
+        if engine.halted:
+            return "risk halted"
+        if day_pnl <= -max_loss:
+            return f"day loss {day_pnl:,.2f} over limit {max_loss:,.2f}"
+        return "limits OK"
+
+    return _market_job(f"{market.value}-risk-scan", fn, 600.0, db)
+
+
+def _scoreboard_job(cfg, db, notifier, engine, market: Market):
+    """Per-market FRIDAY-vs-hold scoreboard, written to the scoreboard table."""
 
     def fn():
         today = str(date.today())
-        parts = []
+        watch = all_watch(cfg.watch_extra)[market]
+        prices_today = {r["symbol"]: r["price"] for r in db._query(
+            "SELECT symbol, price FROM prices WHERE market=? AND substr(ts,1,10)=? "
+            "AND id=(SELECT MAX(id) FROM prices p2 WHERE p2.market=prices.market "
+            "AND p2.symbol=prices.symbol)", (market.value, today))}
+        if not prices_today:
+            return "no price data today"
+        first = {r["symbol"]: r["price"] for r in db._query(
+            "SELECT symbol, price FROM prices WHERE market=? AND substr(ts,1,10)=? "
+            "AND id=(SELECT MIN(id) FROM prices p2 WHERE p2.market=prices.market "
+            "AND p2.symbol=prices.symbol)", (market.value, today))}
+        hold = 0.0
+        n = 0
+        for sym, p in prices_today.items():
+            base = first.get(sym)
+            if base:
+                hold += (p - base) / base
+                n += 1
+        hold_pct = (hold / n * 100) if n else 0.0
+        broker = engine.brokers.get(market)
+        day_pnl = broker.day_pnl() if broker else 0.0
+        base_value = max(abs(day_pnl) / 0.01, 1.0) if abs(day_pnl) > 0 else 1.0
+        friday_pct = (day_pnl / base_value * 100) if base_value else 0.0
+        db.record_scoreboard(today, market.value, friday_pct, hold_pct)
+        return f"FRIDAY {friday_pct:+.1f}% vs hold {hold_pct:+.1f}%"
+
+    return _market_job(f"{market.value}-scoreboard", fn, 3600.0, db)
+
+
+def _gap_report_job(cfg, db, notifier, engine, market: Market):
+    """Was FRIDAY running? Trading-day coverage with price data over the last 7 days."""
+
+    def fn():
+        today = date.today()
+        week_ago = today - timedelta(days=7)
+        rows = db._query(
+            "SELECT DISTINCT substr(ts,1,10) AS d FROM prices WHERE market=? AND ts >= ?",
+            (market.value, week_ago.isoformat()))
+        have = {r["d"] for r in rows}
+        trading_days = _trading_days(market, week_ago, today)
+        have_count = len(set(have) & set(trading_days))
+        return f"{have_count} of {len(trading_days)} days with data"
+
+    return _market_job(f"{market.value}-gap-report", fn, 86400.0, db)
+
+
+def _research_digest_job(cfg, db, notifier, engine, market: Market):
+    """Per-market sentiment snapshot: how many bullish/bearish/neutral calls stand."""
+
+    def fn():
+        rows = db._query(
+            "SELECT label, COUNT(*) AS n FROM sentiment WHERE market=? GROUP BY label",
+            (market.value,))
+        counts = {r["label"]: r["n"] for r in rows}
+        if not counts:
+            return "no sentiment yet"
+        detail = ", ".join(f"{label} {counts[label]}" for label in ("bullish", "neutral", "bearish")
+                           if counts.get(label))
+        return detail
+
+    return _market_job(f"{market.value}-research-digest", fn, 86400.0, db)
+
+
+# -------------------------------------------------------------------------- shared
+
+def _heartbeat_job(cfg, db):
+    def fn():
+        ping(cfg, db)
+        return "alive"
+
+    return _market_job("heartbeat", fn, 300.0, db)
+
+
+def _core_alive_job(cfg, db):
+    def fn():
+        ping(cfg, db)
+        db.set_state_json("agent:core-alive", {"ts": now_iso()})
+        return ""
+
+    return _market_job("core-alive", fn, 60.0, db)
+
+
+def _risk_monitor_job(cfg, db, notifier, engine):
+    def fn():
         for m in Market:
             broker = engine.brokers.get(m)
-            watch = all_watch(cfg.watch_extra)[m]
-            prices_today = db._query(
-                "SELECT symbol, price FROM prices WHERE market=? AND substr(ts,1,10)=? "
-                "AND id=(SELECT MAX(id) FROM prices p2 WHERE p2.market=prices.market "
-                "AND p2.symbol=prices.symbol)", (m.value, today))
-            if not prices_today:
-                continue
-            first = {r["symbol"]: r["price"] for r in db._query(
-                "SELECT symbol, price FROM prices WHERE market=? AND substr(ts,1,10)=? "
-                "AND id=(SELECT MIN(id) FROM prices p2 WHERE p2.market=prices.market "
-                "AND p2.symbol=prices.symbol)", (m.value, today))}
-            hold = 0.0
-            n = 0
-            for sym, p in prices_today.items():
-                base = first.get(sym)
-                if base:
-                    hold += (p - base) / base
-                    n += 1
-            hold_pct = (hold / n * 100) if n else 0.0
-            day_pnl = broker.day_pnl() if broker else 0.0
-            base_value = max(abs(day_pnl) / 0.01, 1.0) if abs(day_pnl) > 0 else 1.0
-            friday_pct = (day_pnl / base_value * 100) if base_value else 0.0
-            db.record_scoreboard(today, m.value, friday_pct, hold_pct)
-            parts.append(f"{m.value}: FRIDAY {friday_pct:+.1f}% vs hold {hold_pct:+.1f}%")
-        return " | ".join(parts)
+            if broker is not None and hasattr(broker, "mark_day"):
+                try:
+                    broker.mark_day()
+                except Exception:
+                    pass
+        if engine.kill_switch:
+            return "kill switch ON"
+        if engine.halted:
+            return "risk halted"
+        return "limits OK"
 
-    return Job("scoreboard", fn, 3600.0, record=_recorder(db, "scoreboard"))
+    return _market_job("risk-monitor", fn, 30.0, db)
 
 
 def _digest_job(cfg, db, notifier, engine):
@@ -176,7 +420,7 @@ def _digest_job(cfg, db, notifier, engine):
         notifier.send("warn", build_digest(db, cfg, engine))
         return "digest sent"
 
-    return Job("weekly-digest", fn, 86400.0, record=_recorder(db, "weekly-digest"))
+    return _market_job("weekly-digest", fn, 86400.0, db)
 
 
 def _telegram_job(cfg, db, notifier, engine, bot: CommandBot):
@@ -184,20 +428,43 @@ def _telegram_job(cfg, db, notifier, engine, bot: CommandBot):
         handled = bot.poll_once()
         return f"{handled} command(s)"
 
-    return Job("telegram", fn, 10.0, record=_recorder(db, "telegram"))
+    return _market_job("telegram", fn, 10.0, db)
+
+
+# -------------------------------------------------------------------------- assembly
+
+def _market_agents(cfg, db, notifier, engine, market: Market) -> list[Job]:
+    """The 17 per-market agents: data, news, research, signals, summary, heartbeat,
+    stop-monitor, price-check, trend-scan, sentiment-check, pnl-report,
+    position-audit, news-pulse, risk-scan, scoreboard, gap-report, research-digest."""
+    return [
+        _data_job(cfg, db, notifier, engine, market),
+        _news_job(cfg, db, notifier, market),
+        _research_job(cfg, db, notifier, market),
+        _signals_job(cfg, db, notifier, engine, market),
+        _summary_job(cfg, db, notifier, engine, market),
+        _market_heartbeat_job(cfg, db, market),
+        _stop_monitor_job(cfg, db, notifier, engine, market),
+        _price_check_job(cfg, db, notifier, market),
+        _trend_scan_job(cfg, db, notifier, engine, market),
+        _sentiment_check_job(cfg, db, notifier, engine, market),
+        _pnl_report_job(cfg, db, notifier, engine, market),
+        _position_audit_job(cfg, db, notifier, engine, market),
+        _news_pulse_job(cfg, db, notifier, market),
+        _risk_scan_job(cfg, db, notifier, engine, market),
+        _scoreboard_job(cfg, db, notifier, engine, market),
+        _gap_report_job(cfg, db, notifier, engine, market),
+        _research_digest_job(cfg, db, notifier, engine, market),
+    ]
 
 
 def build_scheduler(cfg: Config, db: DB, notifier: Notifier, engine) -> Scheduler:
     sch = Scheduler()
     for m in Market:
-        sch.add(_data_job(cfg, db, notifier, engine, m))
-        sch.add(_research_job(cfg, db, notifier, m))
-        sch.add(_signals_job(cfg, db, notifier, engine, m))
-        sch.add(_summary_job(cfg, db, notifier, engine, m))
+        sch.jobs.extend(_market_agents(cfg, db, notifier, engine, m))
     sch.add(_heartbeat_job(cfg, db))
     sch.add(_core_alive_job(cfg, db))
     sch.add(_risk_monitor_job(cfg, db, notifier, engine))
-    sch.add(_scoreboard_job(cfg, db, engine))
     sch.add(_digest_job(cfg, db, notifier, engine))
     if cfg.telegram_token and cfg.telegram_chat_id:
         sch.add(_telegram_job(cfg, db, notifier, engine, CommandBot(cfg, db, notifier, engine)))

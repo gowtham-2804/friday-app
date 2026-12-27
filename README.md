@@ -24,9 +24,12 @@ stock jobs respect their sessions.
   and stop-loss monitoring that force-closes positions when the market hits the stop.
 - `friday/brokers/`: common interface; `paper.py` simulator (positions and stops persist
   in the database), `alpaca.py` paper API for US stocks. India and crypto use the simulator.
-- `friday/core.py` + `friday/scheduler.py`: the always-on job scheduler. Stock jobs run in
-  their sessions (IST / New York); crypto jobs run 24/7. Agent crashes raise a critical
-  alert, not a crash.
+- `friday/core.py` + `friday/scheduler.py`: the always-on job scheduler — 55 agents in
+  total: 17 per market (data, news, research, signals, summary, heartbeat, stop-monitor,
+  price-check, trend-scan, sentiment-check, pnl-report, position-audit, news-pulse,
+  risk-scan, scoreboard, gap-report, research-digest) plus shared core/heartbeat/risk/
+  weekly-digest agents. Stock jobs run in their sessions (IST / New York); crypto jobs
+  run 24/7. Agent crashes raise a critical alert, not a crash.
 - `friday/agents/`: data (prices + stop checks), news, research scoring (offline VADER by
   default, optional Gemini/Anthropic), signals (sentiment + trend).
 
