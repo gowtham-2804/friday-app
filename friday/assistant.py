@@ -1,0 +1,84 @@
+"""The in-window assistant: answers typed commands and voice phrases."""
+
+from __future__ import annotations
+
+
+def voice_phrases() -> dict[str, str]:
+    """Wake phrase -> the command it runs. Typed commands always work too."""
+    return {
+        "status": "status",
+        "agents": "agents",
+        "analysis agent": "agents",
+        "stop loss": "stop loss",
+        "stop-loss": "stop loss",
+        "positions": "positions",
+        "profit": "profit",
+        "alerts": "alerts",
+        "progress": "progress",
+        "kill switch": "kill switch",
+        "kill switch on": "kill switch on",
+        "kill switch off": "kill switch off",
+        "resume": "resume",
+        "brief me": "briefing",
+        "briefing": "briefing",
+    }
+
+
+class Assistant:
+    def __init__(self, snapshot_fn, command_fn, briefing_fn, why_fn,
+                 briefed_until_getter, mark_briefed_fn):
+        self.snapshot_fn = snapshot_fn
+        self.command_fn = command_fn
+        self.briefing_fn = briefing_fn
+        self.why_fn = why_fn
+        self._briefed_until = briefed_until_getter
+        self.mark_briefed = mark_briefed_fn
+
+    def ask(self, text: str) -> str:
+        text = (text or "").strip()
+        if not text:
+            return ""
+        low = text.lower()
+
+        if low in ("brief me", "briefing", "brief"):
+            self.mark_briefed()
+            try:
+                return self.briefing_fn()
+            except Exception as e:
+                return f"Briefing failed: {e}"
+
+        if "agents" in low:
+            snap = self._safe_snapshot()
+            if snap is None:
+                return "The trading core is not reachable right now."
+            agents = []
+            for name, val in (snap.get("agents") or {}).items():
+                if isinstance(val, dict):
+                    agents.append(f"  {name}: {'ok' if val.get('ok') else 'errors'} "
+                                  f"({val.get('runs', 0)} runs)")
+            return "Agents:\n" + "\n".join(agents) if agents else "No agent run records yet."
+
+        if "progress" in low:
+            snap = self._safe_snapshot()
+            if snap is None:
+                return "The trading core is not reachable right now."
+            orders = snap.get("orders", [])
+            trades = snap.get("trades", [])
+            return (f"Progress: {len(orders)} orders logged, {len(trades)} trades closed, "
+                    f"kill switch {'ON' if snap.get('kill_switch') else 'off'}.")
+
+        # phrase map first (voice), longest phrase wins so "kill switch off"
+        # is not swallowed by the shorter "kill switch"
+        phrases = voice_phrases()
+        for phrase, command in sorted(phrases.items(), key=lambda kv: -len(kv[0])):
+            if phrase in low:
+                return self.command_fn(command)
+        return self.command_fn(text)
+
+    def _safe_snapshot(self) -> dict | None:
+        try:
+            snap = self.snapshot_fn()
+            # LocalSource snapshot has no agent keys; agent states live in the DB.
+            return snap
+        except Exception:
+            return None
