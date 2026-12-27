@@ -105,7 +105,7 @@ class ResearchAgent:
         results: dict[str, dict] = {}
         for sym in watch:
             try:
-                headlines = yf_news(_ticker(market, sym), count=8)
+                headlines = yf_news(_ticker(market, sym), count=8, region=market.value)
             except Exception:
                 headlines = []
             max_age = self.cfg.research_max_age_min

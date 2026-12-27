@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from .config import Config
 from .db import DB
+from .holidays import holidays_for
+from .models import Market
 
 
 def run_checks(cfg: Config, db: DB) -> list[tuple[str, bool, str]]:
@@ -20,6 +22,11 @@ def run_checks(cfg: Config, db: DB) -> list[tuple[str, bool, str]]:
         max_pos, max_open, max_loss = cfg.limits_for(m)
         add(f"limits {m}", max_pos > 0 and max_open > 0 and max_loss > 0,
             f"max position {max_pos:,.0f}, max open {max_open}, max daily loss {max_loss:,.0f}")
+    # Holiday calendars: each stock market should have a sane number of closures.
+    from datetime import date
+    for m in (Market.IN, Market.US, Market.UK):
+        n = len(holidays_for(m, date.today().year))
+        add(f"holidays {m.value}", 4 <= n <= 16, f"{n} closures this year")
     add("stop-loss max", 0 < cfg.stop_loss_max_pct <= 0.5,
         f"{cfg.stop_loss_max_pct * 100:.0f}%")
     add("USDINR", cfg.usdinr > 0, f"{cfg.usdinr:.2f} (used to convert US/crypto P&L to INR)")

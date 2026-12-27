@@ -24,6 +24,7 @@ from .config import Config
 from .db import DB, now_iso
 from .digest import build_digest
 from .heartbeat import ping
+from .holidays import is_trading_day
 from .lock import SingleInstance
 from .models import Market
 from .notify import Notifier
@@ -45,11 +46,12 @@ def _market_job(name, fn, interval, db):
 
 
 def _trading_days(market: Market, start: date, end: date) -> list[str]:
-    """Trading days between two dates: crypto trades every day, stocks skip weekends."""
+    """Trading days between two dates: crypto trades every day, stocks skip
+    weekends and market holidays."""
     days = []
     d = start
     while d <= end:
-        if market == Market.CRYPTO or d.weekday() < 5:
+        if is_trading_day(market, d):
             days.append(d.isoformat())
         d += timedelta(days=1)
     return days
@@ -79,7 +81,7 @@ def _news_job(cfg, db, notifier, market: Market):
         total = 0
         for sym in all_watch(cfg.watch_extra)[market]:
             try:
-                headlines = yf_news(yf_symbol(market, sym), count=5)
+                headlines = yf_news(yf_symbol(market, sym), count=5, region=market.value)
             except Exception:
                 headlines = []
             top = [{"title": h["title"], "publisher": h["publisher"]} for h in headlines[:3]]
@@ -275,7 +277,7 @@ def _news_pulse_job(cfg, db, notifier, market: Market):
         headlines = []
         for sym in WATCHLIST.get(market, [])[:3]:
             try:
-                headlines += yf_news(yf_symbol(market, sym), count=2)
+                headlines += yf_news(yf_symbol(market, sym), count=2, region=market.value)
             except Exception:
                 continue
         if not headlines:

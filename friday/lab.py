@@ -24,11 +24,15 @@ def _max_drawdown(closes: pd.Series, equity: pd.Series) -> float:
     return float(dd.min() * 100) if len(dd) else 0.0
 
 
-def _rule_equity(closes: pd.Series, sma: int, stop: float, cost: float) -> pd.Series:
-    """Equity curve of the trend rule over a window (needed for drawdown)."""
+def _rule_equity(closes: pd.Series, sma: int, stop: float, cost: float) -> tuple[pd.Series, int]:
+    """Equity curve of the trend rule over a window (needed for drawdown).
+
+    Returns (equity_series, trade_count) where a trade is one round-trip.
+    """
     equity = [1.0]
     in_position = False
     entry = 0.0
+    trades = 0
     for i in range(len(closes)):
         price = float(closes.iloc[i])
         if i >= sma:
@@ -36,12 +40,18 @@ def _rule_equity(closes: pd.Series, sma: int, stop: float, cost: float) -> pd.Se
             if in_position and (price <= entry * (1 - stop) or price < sma_v):
                 equity.append(equity[-1] * (1 + (price / entry - 1) - cost))
                 in_position = False
+                trades += 1
                 continue
             if not in_position and price > sma_v:
                 entry = price
                 in_position = True
         equity.append(equity[-1])
-    return pd.Series(equity)
+    # Close any open position at the last price (counts as a trade).
+    if in_position:
+        price = float(closes.iloc[-1])
+        equity[-1] = equity[-1] * (1 + (price / entry - 1) - cost)
+        trades += 1
+    return pd.Series(equity), trades
 
 
 def lab(data: dict[str, pd.DataFrame], cost_fn) -> list[dict]:
@@ -50,7 +60,7 @@ def lab(data: dict[str, pd.DataFrame], cost_fn) -> list[dict]:
     stocks = len(data)
     for cfg_ in default_configs():
         sma, stop = cfg_["sma"], cfg_["stop"]
-        train_rets, test_rets, bh_train, bh_test, dds, bh_dds, trades = [], [], [], [], [], [], 0
+        train_rets, test_rets, bh_train, bh_test, dds, bh_dds, trades = [], [], [], [], [], [], []
         for key, bars in data.items():
             cost = cost_fn(key.split(":")[0])
             closes = bars["Close"].dropna()
@@ -64,9 +74,10 @@ def lab(data: dict[str, pd.DataFrame], cost_fn) -> list[dict]:
             test_rets.append(_period_return(test_c, sma, stop, cost))
             bh_train.append(bh_tr)
             bh_test.append(bh_te)
-            eq_test = _rule_equity(test_c, sma, stop, cost)
+            eq_test, n_trades = _rule_equity(test_c, sma, stop, cost)
             dds.append(_max_drawdown(test_c, eq_test))
             bh_dds.append(float((test_c / test_c.cummax() - 1.0).min() * 100))
+            trades.append(n_trades)
         n = max(len(train_rets), 1)
         train = sum(train_rets) / n
         test = sum(test_rets) / n
@@ -76,7 +87,7 @@ def lab(data: dict[str, pd.DataFrame], cost_fn) -> list[dict]:
             "name": cfg_["name"], "sma": sma, "stop": stop,
             "train": train, "train_bh": tbh, "test": test, "test_bh": tebh,
             "dd": sum(dds) / max(len(dds), 1), "bh_dd": sum(bh_dds) / max(len(bh_dds), 1),
-            "trades": trades, "stocks": stocks,
+            "trades": sum(trades) / max(len(trades), 1), "stocks": stocks,
             "beats": (train > tbh and test > tebh and train > 0 and test > 0),
         })
     return rows

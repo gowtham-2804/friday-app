@@ -17,6 +17,7 @@ from friday.api import make_server, serve_in_thread
 from friday.core import start_core
 from friday.digest import build_digest
 from friday.doctor import format_checks, run_checks
+from friday.holidays import describe, next_closures
 from friday.lock import SingleInstance
 from friday.power import allow_sleep, keep_awake
 from friday.lab import default_configs, index_reference, lab
@@ -468,11 +469,28 @@ def cmd_status(cfg, db, notifier, engine):
             print(f"  {str(e[1])[5:16].replace('T', ' ')}  {e[2]:8} {str(e[3]).splitlines()[0][:90]}")
 
 
+def cmd_holidays(cfg, db, notifier, engine):
+    """Show each market's next closures (holidays + weekends) and today's status."""
+    from datetime import date
+    print("FRIDAY market calendars")
+    print("=" * 40)
+    today = date.today()
+    for m in Market:
+        print(f"\n{m.value} — today: {describe(m, today)}")
+        closures = next_closures(m, today, 5)
+        if closures:
+            print("  next closures:")
+            for d in closures:
+                print(f"    {d.strftime('%a %d %b %Y')}  {describe(m, d)}")
+        else:
+            print("  (no upcoming closures)")
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("yfinance").setLevel(logging.CRITICAL)   # we handle missing Yahoo data ourselves; keep the log readable
     ap = argparse.ArgumentParser(prog="friday")
-    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "kill", "unkill", "resume"])
+    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume"])
     ap.add_argument("arg", nargs="?", help="for 'autostart': on | off | status")
     ap.add_argument("--minimized", action="store_true", help="app: start minimised, listening in the background")
     ap.add_argument("--server", default="", help="app: connect to a FRIDAY server, e.g. http://100.x.y.z:8765")
@@ -483,4 +501,5 @@ if __name__ == "__main__":
     cfg, db, notifier, engine = build()
     {"run": cmd_run, "demo": cmd_demo, "prices": cmd_prices, "news": cmd_news, "research": cmd_research, "signals": cmd_signals, "backtest": cmd_backtest, "positions": cmd_positions, "sweep": cmd_sweep, "telegram-setup": cmd_telegram_setup, "alert-test": cmd_alert_test, "report": cmd_report, "lab": cmd_lab, "sentiment-check": cmd_sentiment_check, "dashboard": cmd_dashboard, "digest": cmd_digest, "doctor": cmd_doctor, "serve": cmd_serve, "app": cmd_app, "voice-test": cmd_voice_test, "clap-calibrate": cmd_clap_calibrate, "status": cmd_status,
      "kill": lambda *x: engine.set_kill(True), "unkill": lambda *x: engine.set_kill(False),
-     "resume": lambda *x: engine.resume(), "analytics": cmd_analytics}[a.cmd](cfg, db, notifier, engine)
+     "resume": lambda *x: engine.resume(), "analytics": cmd_analytics,
+     "holidays": cmd_holidays}[a.cmd](cfg, db, notifier, engine)

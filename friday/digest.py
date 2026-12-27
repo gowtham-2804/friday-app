@@ -6,6 +6,7 @@ from datetime import date, timedelta
 
 from .config import Config
 from .db import DB
+from .holidays import is_trading_day
 from .models import Market
 from .sentiment_check import analyse, observations
 
@@ -22,19 +23,12 @@ def build_digest(db: DB, cfg: Config, engine) -> str:
             "SELECT DISTINCT substr(ts,1,10) AS d FROM prices WHERE market=? AND ts >= ? ORDER BY d",
             (m.value, week_ago.isoformat()))
         have = {r["d"] for r in rows}
-        if m == Market.CRYPTO:
-            trading_days = []  # crypto trades every day of the week
-            d = week_ago
-            while d <= today:
+        trading_days = []
+        d = week_ago
+        while d <= today:
+            if is_trading_day(m, d):
                 trading_days.append(d.isoformat())
-                d += timedelta(days=1)
-        else:
-            trading_days = []
-            d = week_ago
-            while d <= today:
-                if d.weekday() < 5:
-                    trading_days.append(d.isoformat())
-                d += timedelta(days=1)
+            d += timedelta(days=1)
         missing = [f"{_pretty(d)}" for d in trading_days if d not in have]
         have_count = len(set(have) & set(trading_days)) if trading_days else len(have)
         lines.append(f"  {m.value}: {have_count} of {len(trading_days) if trading_days else len(have)}  "
