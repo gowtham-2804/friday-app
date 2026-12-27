@@ -18,6 +18,7 @@ try:
 except ImportError:  # pragma: no cover
     ZoneInfo = None
 
+from .holidays import is_trading_day
 from .models import Market
 
 _SESSIONS = {
@@ -35,7 +36,7 @@ def _in_session(market: Market, now_utc: datetime) -> bool:
     if ZoneInfo is None:  # pragma: no cover
         return False
     local = now_utc.astimezone(ZoneInfo(tz_name))
-    if local.weekday() >= 5:  # Saturday / Sunday
+    if not is_trading_day(market, local.date()):  # weekend or market holiday
         return False
     hm = local.hour * 60 + local.minute
     oh, om = map(int, open_t.split(":"))

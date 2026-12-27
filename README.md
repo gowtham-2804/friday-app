@@ -29,8 +29,8 @@ stock jobs respect their sessions.
   total: 17 per market (data, news, research, signals, summary, heartbeat, stop-monitor,
   price-check, trend-scan, sentiment-check, pnl-report, position-audit, news-pulse,
   risk-scan, scoreboard, gap-report, research-digest) plus shared core/heartbeat/risk/
-  weekly-digest agents. Stock jobs run in their sessions (IST / New York / London); crypto jobs
-  run 24/7. Agent crashes raise a critical alert, not a crash.
+  weekly-digest agents. Stock jobs run in their sessions (IST / New York / London)
+  and skip market holidays; crypto jobs run 24/7. Agent crashes raise a critical alert, not a crash.
 - `friday/agents/`: data (prices + stop checks), news, research scoring (offline VADER by
   default, optional Gemini/Anthropic), signals (sentiment + trend).
 - `friday/analytics.py`: portfolio analytics and trade journal — valuation across markets,
@@ -38,8 +38,9 @@ stock jobs respect their sessions.
   risk summary. Read-only: it never trades. Run with `python main.py analytics`.
 
 ## Keyless commands
-    python main.py prices | news | research | signals | backtest
+    python main.py prices | news | research | signals | backtest | holidays
 No API keys needed. `research` uses an offline scorer (optional GEMINI_API_KEY / ANTHROPIC_API_KEY for AI scoring).
+`holidays` shows each market's next closures (holidays + weekends) and today's status.
 
 ## Phone alerts + control (free, Telegram)
     1. In Telegram, message @BotFather, send /newbot, copy the token.
@@ -94,6 +95,14 @@ can be bought or sold. Turn the watch-only tier off with `WATCH_EXTRA=false` in 
 See deploy/DEPLOY.md. The server runs `python main.py serve`; the laptop app connects with
 `python main.py app --server http://100.x.y.z:8765` (private Tailscale network, token required).
 
+## Holiday calendars
+`friday/holidays.py` computes exchange closures for NSE, NYSE and LSE so the
+scheduler, gap-report and weekly digest skip holidays (not just weekends). Holidays
+are derived deterministically — Easter via computus, weekday rules for movable
+holidays (Thanksgiving, bank holidays), and observed/substitute-day rules for
+fixed holidays that land on weekends. Crypto has no holidays. Run
+`python main.py holidays` to see the next closures per market.
+
 ## Not built yet
-Live trading (intentionally blocked — paper mode only), Upstox adapter, holiday calendars,
+Live trading (intentionally blocked — paper mode only), Upstox adapter,
 speech-to-text for full phrase recognition (typed commands and clap wake-up work today).

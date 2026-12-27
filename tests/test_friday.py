@@ -344,6 +344,13 @@ def test_lab_and_index_reference():
     assert index_reference(_trending_bars(True, 500))["train"] > 0
 
 
+def test_lab_counts_trades():
+    """The lab must report a real trade count, not always zero."""
+    data = {"IN:UP": _trending_bars(True, 500)}  # uptrend -> rule should trade
+    rows = lab(data, cost_fn=lambda m: 0.0)
+    assert any(r["trades"] > 0 for r in rows), "expected at least one rule to record trades"
+
+
 # -------------------------------------------------------------------------- extras
 
 def test_portfolio_text(engine):
@@ -559,3 +566,87 @@ def test_analytics_risk_summary(cfg, db, engine):
     assert uk["position_value"] == pytest.approx(0.5 * 450.0)
     assert uk["max_position_value"] == 400.0
     assert uk["over_limit"] is False
+
+
+# -------------------------------------------------------------------------- holidays
+
+from datetime import date as _date  # noqa: E402
+
+from friday.holidays import (  # noqa: E402
+    easter_sunday, holidays_for, is_holiday, is_trading_day, next_closures,
+)
+
+
+def test_easter_sunday_known_dates():
+    assert easter_sunday(2024) == _date(2024, 3, 31)
+    assert easter_sunday(2025) == _date(2025, 4, 20)
+    assert easter_sunday(2026) == _date(2026, 4, 5)
+
+
+def test_us_fixed_holidays():
+    h = holidays_for(Market.US, 2026)
+    # 2026-07-04 is a Saturday -> observed Friday 2026-07-03.
+    assert _date(2026, 7, 3) in h
+    assert _date(2026, 7, 4) not in h        # the raw Saturday is a weekend, not a holiday row
+    assert _date(2026, 12, 25) in h          # Christmas (Friday)
+    assert _date(2026, 1, 1) in h            # New Year's Day
+
+
+def test_us_movable_holidays():
+    h = holidays_for(Market.US, 2026)
+    assert _date(2026, 11, 26) in h          # Thanksgiving 2026 = 4th Thu Nov
+    assert _date(2026, 4, 3) in h            # Good Friday 2026 (Easter 4/5)
+    assert _date(2026, 1, 19) in h           # MLK 3rd Mon Jan
+
+
+def test_uk_holidays():
+    h = holidays_for(Market.UK, 2026)
+    assert _date(2026, 12, 25) in h          # Christmas (Friday)
+    # 2026-12-26 is Saturday -> Boxing Day substituted to Mon 2026-12-28.
+    assert _date(2026, 12, 28) in h
+    assert _date(2026, 4, 3) in h            # Good Friday
+    assert _date(2026, 4, 6) in h            # Easter Monday
+
+
+def test_in_holidays():
+    h = holidays_for(Market.IN, 2026)
+    assert _date(2026, 1, 26) in h           # Republic Day
+    assert _date(2026, 8, 15) in h           # Independence Day
+    assert _date(2026, 10, 2) in h           # Gandhi Jayanti
+
+
+def test_crypto_has_no_holidays():
+    assert holidays_for(Market.CRYPTO, 2026) == set()
+    assert is_holiday(Market.CRYPTO, _date(2026, 7, 4)) is False
+    # Crypto trades every day, even weekends and holidays.
+    assert is_trading_day(Market.CRYPTO, _date(2026, 7, 4)) is True
+    assert is_trading_day(Market.CRYPTO, _date(2026, 1, 1)) is True
+
+
+def test_trading_day_logic():
+    # A normal weekday that is not a holiday is a trading day.
+    assert is_trading_day(Market.US, _date(2026, 6, 15)) is True   # Monday, no holiday
+    # Weekend is not a trading day.
+    assert is_trading_day(Market.US, _date(2026, 6, 20)) is False  # Saturday
+    # A holiday weekday is not a trading day.
+    assert is_trading_day(Market.US, _date(2026, 7, 3)) is False   # observed Independence Day
+
+
+def test_scheduler_respects_holidays():
+    # 2026-07-04 is Independence Day (Saturday, observed Fri 2026-07-03).
+    # A weekday holiday should make the market closed during session hours.
+    from datetime import datetime, timezone
+    # 15:00 UTC = 11:00 EDT, comfortably inside the 09:30-16:00 US session.
+    fri_session = datetime(2026, 7, 3, 15, 0, tzinfo=timezone.utc)
+    assert is_open(Market.US, now=fri_session) is False
+    # A normal trading weekday at the same hour is open.
+    mon_session = datetime(2026, 6, 15, 15, 0, tzinfo=timezone.utc)
+    assert is_open(Market.US, now=mon_session) is True
+
+
+def test_next_closures():
+    after = _date(2026, 6, 10)  # a Wednesday
+    closures = next_closures(Market.US, after, 3)
+    assert len(closures) == 3
+    assert all(not is_trading_day(Market.US, d) for d in closures)
+    assert closures[0] > after
