@@ -48,6 +48,38 @@ def is_open(market: Market, now: datetime | None = None) -> bool:
     return _in_session(market, now or datetime.now(timezone.utc))
 
 
+def next_open(market: Market, now: datetime | None = None) -> datetime | None:
+    """The next UTC datetime the market opens. Crypto is always open (None).
+
+    For stock markets this is the start of the next trading session, skipping
+    weekends and holidays.
+    """
+    now = now or datetime.now(timezone.utc)
+    if market == Market.CRYPTO:
+        return None
+    open_t, _close_t, tz_name = _SESSIONS[market]
+    if ZoneInfo is None:  # pragma: no cover
+        return None
+    tz = ZoneInfo(tz_name)
+    local = now.astimezone(tz)
+    oh, om = map(int, open_t.split(":"))
+    open_local = local.replace(hour=oh, minute=om, second=0, microsecond=0)
+
+    # Today's session start, if it is still in the future and today is a trading day.
+    if is_trading_day(market, local.date()) and open_local > local:
+        return open_local.astimezone(timezone.utc)
+
+    # Otherwise scan forward day by day for the next trading day.
+    from datetime import timedelta
+    d = local.date() + timedelta(days=1)
+    for _ in range(8):  # within ~a week and a bit
+        if is_trading_day(market, d):
+            cand = datetime(d.year, d.month, d.day, oh, om, tzinfo=tz)
+            return cand.astimezone(timezone.utc)
+        d += timedelta(days=1)
+    return None
+
+
 @dataclass
 class Job:
     name: str

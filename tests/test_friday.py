@@ -434,6 +434,53 @@ def test_progress_command_counts_trades(cfg, db, engine):
     assert "1 orders logged" in reply or "2 orders logged" in reply
 
 
+def test_config_command(cfg, db, engine, capsys):
+    """The config command renders the effective limits, costs and FX."""
+    import main
+    main.cmd_config(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY configuration" in out
+    assert "USDINR" in out and "GBPINR" in out
+    for m in Market:
+        assert m.value in out
+
+
+def test_trades_command(cfg, db, engine, capsys):
+    """The trades command lists closed trades with P&L."""
+    import main
+    # Close a trade via a stop-out.
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    db.record_prices("IN", {"RELIANCE": 89.0})
+    engine.check_stops(Market.IN, {"RELIANCE": 89.0})
+    main.cmd_trades(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY closed trades" in out
+    assert "RELIANCE" in out
+    assert "P&L" in out
+
+
+def test_next_open_crypto_and_stock():
+    from datetime import datetime, timezone
+    from friday.scheduler import next_open
+    # Crypto is always open -> no next-open time.
+    assert next_open(Market.CRYPTO) is None
+    # A stock market always has a next open within a week.
+    nxt = next_open(Market.US)
+    assert nxt is not None
+    assert nxt > datetime.now(timezone.utc)
+
+
+def test_markets_command(cfg, db, engine, capsys):
+    """The markets command renders status for every market."""
+    import main
+    main.cmd_markets(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY market status" in out
+    for m in Market:
+        assert m.value in out
+    assert "crypto trades 24/7" in out
+
+
 # -------------------------------------------------------------------------- roster
 
 from friday.core import build_scheduler  # noqa: E402

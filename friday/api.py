@@ -66,7 +66,8 @@ class LocalSource:
         return build_briefing(self.db, self.engine)
 
     def why(self, text: str = "") -> str:
-        return "Ask me: status, positions, profit, alerts, kill switch, stop loss, progress."
+        return ("Ask me: status, positions, profit, alerts, kill switch, stop loss, "
+                "progress, agents, brief me. Type a command or speak it after a clap.")
 
     def _handle_command(self, text: str) -> str:
         text = text.strip().lower()

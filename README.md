@@ -16,6 +16,8 @@ stock jobs respect their sessions.
     python main.py unkill
     python main.py resume       # clear a risk halt
     python main.py analytics   # portfolio + trade journal report
+    python main.py markets      # live market status + next open times
+    python main.py config       # effective limits, costs and FX from .env
     python main.py run          # start the always-on scheduler
 
 ## Design
@@ -39,8 +41,11 @@ stock jobs respect their sessions.
 
 ## Keyless commands
     python main.py prices | news | research | signals | backtest | holidays
+    python main.py config | trades | markets | analytics | report
 No API keys needed. `research` uses an offline scorer (optional GEMINI_API_KEY / ANTHROPIC_API_KEY for AI scoring).
-`holidays` shows each market's next closures (holidays + weekends) and today's status.
+`holidays` shows each market's next closures (holidays + weekends); `markets` shows live status and
+when each market next opens; `config` shows the effective limits/costs/FX from .env; `trades` lists
+recent closed trades with P&L; `analytics` gives the full portfolio + journal report.
 
 ## Phone alerts + control (free, Telegram)
     1. In Telegram, message @BotFather, send /newbot, copy the token.

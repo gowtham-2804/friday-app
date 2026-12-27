@@ -25,7 +25,7 @@ from friday.report import build_report
 from friday.sentiment_check import analyse, format_report, observations
 from friday.notify import Notifier
 from friday.telegram import Telegram, TelegramChannel, portfolio_text
-from friday.scheduler import is_open
+from friday.scheduler import is_open, next_open
 from friday.agents.data_agent import DataAgent
 from friday.agents.news import get_headlines
 from friday.analytics import render as analytics_render
@@ -295,6 +295,57 @@ def cmd_analytics(cfg, db, notifier, engine):
     print(analytics_render(cfg, db, engine))
 
 
+def cmd_config(cfg, db, notifier, engine):
+    """Show the effective configuration so you can verify .env is loaded."""
+    print("FRIDAY configuration")
+    print("=" * 44)
+    print(f"paper trading: {'on' if cfg.paper_trading else 'OFF (live not implemented)'}")
+    print(f"database: {cfg.db_path}")
+    print(f"watch extra (prices+news, never traded): {'on' if cfg.watch_extra else 'off'}")
+    print(f"FX: USDINR={cfg.usdinr:.2f}  GBPINR={cfg.gbpinr:.2f}  "
+          f"global daily loss limit {cfg.global_daily_loss_inr:,.0f} INR")
+    print(f"stop-loss max: {cfg.stop_loss_max_pct * 100:.0f}%")
+    print("\nper-market limits and costs (native currency):")
+    print(f"{'market':7} {'max position':>14} {'max open':>9} {'max daily loss':>15} {'cost':>8}")
+    for m in Market:
+        max_pos, max_open, max_loss = cfg.limits_for(m.value)
+        print(f"{m.value:7} {max_pos:>14,.0f} {max_open:>9} {max_loss:>15,.0f} "
+              f"{cfg.cost_for(m.value) * 100:>7.2f}%")
+    print("\nsignal rules:")
+    print(f"  SMA {cfg.signal_sma_days}d, stop {cfg.signal_stop_pct * 100:.0f}%, "
+          f"buy sentiment >= {cfg.signal_buy_sentiment:.2f}, "
+          f"min headlines {cfg.signal_min_headlines}")
+    print("\nalert channels:")
+    ch = []
+    if cfg.telegram_token and cfg.telegram_chat_id:
+        ch.append("telegram")
+    if cfg.email_user and cfg.email_password:
+        ch.append("email")
+    if cfg.healthcheck_url:
+        ch.append("healthchecks.io")
+    print("  " + (", ".join(ch) if ch else "(none: alerts stay in the database)"))
+
+
+def cmd_trades(cfg, db, notifier, engine):
+    """Show recent closed trades with their P&L."""
+    db.backfill_trades()
+    rows = db.recent("trades", 20)
+    print("FRIDAY closed trades (newest first)")
+    print("=" * 44)
+    if not rows:
+        print("  (none yet)")
+        return
+    wins = sum(1 for r in rows if float(r[6]) > 0)
+    print(f"  {len(rows)} shown, {wins} winners")
+    print()
+    for r in rows:
+        # row: id, ts, market, symbol, qty, entry, exit, pnl, reason
+        _id, ts, market, sym, qty, entry, exit, pnl, reason = r
+        when = str(ts)[5:16].replace("T", " ")
+        print(f"  {when}  {market:6} {sym:11} x{qty:<5}  entry {entry:>9.2f}  "
+              f"exit {exit:>9.2f}  P&L {pnl:>+10.2f}  {str(reason)[:40]}")
+
+
 def cmd_lab(cfg, db, notifier, engine):
     watch = all_watch(cfg.watch_extra)
     n_stocks = sum(len(v) for v in watch.values())
@@ -486,11 +537,33 @@ def cmd_holidays(cfg, db, notifier, engine):
             print("  (no upcoming closures)")
 
 
+def cmd_markets(cfg, db, notifier, engine):
+    """Show each market's live status and when it next opens."""
+    from datetime import datetime, timezone
+    now = datetime.now(timezone.utc)
+    print("FRIDAY market status")
+    print("=" * 44)
+    for m in Market:
+        if m == Market.CRYPTO:
+            print(f"\n{m.value} — open now (crypto trades 24/7)")
+            continue
+        op = is_open(m, now=now)
+        status = "OPEN now" if op else "closed"
+        nxt = next_open(m, now=now)
+        if op:
+            nxt_str = "—"
+        elif nxt is not None:
+            nxt_str = f"next opens {nxt.astimezone().strftime('%a %H:%M')}"
+        else:
+            nxt_str = "next opens (unknown)"
+        print(f"\n{m.value} — {status}  |  {nxt_str}")
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("yfinance").setLevel(logging.CRITICAL)   # we handle missing Yahoo data ourselves; keep the log readable
     ap = argparse.ArgumentParser(prog="friday")
-    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume"])
+    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "config", "trades", "markets", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume"])
     ap.add_argument("arg", nargs="?", help="for 'autostart': on | off | status")
     ap.add_argument("--minimized", action="store_true", help="app: start minimised, listening in the background")
     ap.add_argument("--server", default="", help="app: connect to a FRIDAY server, e.g. http://100.x.y.z:8765")
@@ -502,4 +575,5 @@ if __name__ == "__main__":
     {"run": cmd_run, "demo": cmd_demo, "prices": cmd_prices, "news": cmd_news, "research": cmd_research, "signals": cmd_signals, "backtest": cmd_backtest, "positions": cmd_positions, "sweep": cmd_sweep, "telegram-setup": cmd_telegram_setup, "alert-test": cmd_alert_test, "report": cmd_report, "lab": cmd_lab, "sentiment-check": cmd_sentiment_check, "dashboard": cmd_dashboard, "digest": cmd_digest, "doctor": cmd_doctor, "serve": cmd_serve, "app": cmd_app, "voice-test": cmd_voice_test, "clap-calibrate": cmd_clap_calibrate, "status": cmd_status,
      "kill": lambda *x: engine.set_kill(True), "unkill": lambda *x: engine.set_kill(False),
      "resume": lambda *x: engine.resume(), "analytics": cmd_analytics,
-     "holidays": cmd_holidays}[a.cmd](cfg, db, notifier, engine)
+     "holidays": cmd_holidays, "config": cmd_config, "trades": cmd_trades,
+     "markets": cmd_markets}[a.cmd](cfg, db, notifier, engine)
