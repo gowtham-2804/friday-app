@@ -27,6 +27,7 @@ from friday.telegram import Telegram, TelegramChannel, portfolio_text
 from friday.scheduler import is_open
 from friday.agents.data_agent import DataAgent
 from friday.agents.news import get_headlines
+from friday.analytics import render as analytics_render
 from friday.agents.research_agent import ResearchAgent
 from friday.agents.signal_agent import SignalAgent, backtest, robust, sweep, yf_bars
 from friday.watchlist import WATCHLIST, all_watch, yf_symbol
@@ -47,7 +48,8 @@ def build():
     notifier = Notifier(db, channels)
     brokers = {Market.IN: PaperBroker("in-sim", db, "Asia/Kolkata"),
                Market.US: PaperBroker("us-sim", db, "America/New_York"),
-               Market.CRYPTO: PaperBroker("crypto-sim", db, "UTC")}
+               Market.CRYPTO: PaperBroker("crypto-sim", db, "UTC"),
+               Market.UK: PaperBroker("uk-sim", db, "Europe/London")}
     if cfg.use_alpaca and cfg.alpaca_key:
         brokers[Market.US] = AlpacaPaperBroker(cfg.alpaca_key, cfg.alpaca_secret)
     return cfg, db, notifier, Engine(cfg, db, brokers, notifier)
@@ -285,7 +287,11 @@ def format_orders(rows) -> list[str]:
 
 def cmd_report(cfg, db, notifier, engine):
     db.backfill_trades()
-    print(build_report(db.all_trades(), cfg.cost_in_pct, cfg.cost_us_pct, portfolio_text(engine)))
+    print(build_report(db.all_trades(), cfg.cost_for, portfolio_text(engine)))
+
+
+def cmd_analytics(cfg, db, notifier, engine):
+    print(analytics_render(cfg, db, engine))
 
 
 def cmd_lab(cfg, db, notifier, engine):
@@ -466,7 +472,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("yfinance").setLevel(logging.CRITICAL)   # we handle missing Yahoo data ourselves; keep the log readable
     ap = argparse.ArgumentParser(prog="friday")
-    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "kill", "unkill", "resume"])
+    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "kill", "unkill", "resume"])
     ap.add_argument("arg", nargs="?", help="for 'autostart': on | off | status")
     ap.add_argument("--minimized", action="store_true", help="app: start minimised, listening in the background")
     ap.add_argument("--server", default="", help="app: connect to a FRIDAY server, e.g. http://100.x.y.z:8765")
@@ -477,4 +483,4 @@ if __name__ == "__main__":
     cfg, db, notifier, engine = build()
     {"run": cmd_run, "demo": cmd_demo, "prices": cmd_prices, "news": cmd_news, "research": cmd_research, "signals": cmd_signals, "backtest": cmd_backtest, "positions": cmd_positions, "sweep": cmd_sweep, "telegram-setup": cmd_telegram_setup, "alert-test": cmd_alert_test, "report": cmd_report, "lab": cmd_lab, "sentiment-check": cmd_sentiment_check, "dashboard": cmd_dashboard, "digest": cmd_digest, "doctor": cmd_doctor, "serve": cmd_serve, "app": cmd_app, "voice-test": cmd_voice_test, "clap-calibrate": cmd_clap_calibrate, "status": cmd_status,
      "kill": lambda *x: engine.set_kill(True), "unkill": lambda *x: engine.set_kill(False),
-     "resume": lambda *x: engine.resume()}[a.cmd](cfg, db, notifier, engine)
+     "resume": lambda *x: engine.resume(), "analytics": cmd_analytics}[a.cmd](cfg, db, notifier, engine)

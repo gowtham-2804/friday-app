@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-def short_summary(trades: list[tuple], cost_in: float, cost_us: float) -> str:
+def short_summary(trades: list[tuple], cost_fn=None) -> str:
     if not trades:
         return "No closed trades yet."
     wins = sum(1 for t in trades if float(t[7]) > 0)
@@ -12,16 +12,17 @@ def short_summary(trades: list[tuple], cost_in: float, cost_us: float) -> str:
             f"net {total:+,.2f}")
 
 
-def build_report(trades: list[tuple], cost_in: float, cost_us: float, portfolio: str) -> str:
+def build_report(trades: list[tuple], cost_fn, portfolio: str) -> str:
+    """cost_fn(market) -> round-trip cost fraction for that market."""
     lines = ["FRIDAY paper-trading report", "=" * 40, ""]
-    lines.append(short_summary(trades, cost_in, cost_us))
+    lines.append(short_summary(trades, cost_fn))
     lines.append("")
     if trades:
         by_market: dict[str, list[tuple]] = {}
         for t in trades:
             by_market.setdefault(t[2], []).append(t)
         for m, rows in by_market.items():
-            cost_pct = (cost_in if m == "IN" else cost_us) * 100
+            cost_pct = cost_fn(m) * 100
             lines.append(f"{m} (round-trip cost {cost_pct:.2f}%)")
             for t in rows:
                 ts, sym, qty, entry, exit, pnl, reason = str(t[1])[:16], t[3], t[4], t[5], t[6], t[7], t[8]

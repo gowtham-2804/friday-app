@@ -7,7 +7,7 @@ import time
 import yfinance as yf
 
 _RSS_URL = "https://feeds.finance.yahoo.com/rss/2.0/headline?s={sym}&region={region}&lang=en-US"
-_REGION = {"IN": "IN", "US": "US", "CRYPTO": "US"}
+_REGION = {"IN": "IN", "US": "US", "CRYPTO": "US", "UK": "UK"}
 
 
 def yf_news(symbol: str, count: int = 8) -> list[dict]:

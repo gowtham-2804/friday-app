@@ -51,7 +51,7 @@ def db():
 def engine(cfg, db):
     notifier = StubNotifier(db)
     brokers = {Market.IN: PaperBroker("test-in", db), Market.US: PaperBroker("test-us", db),
-               Market.CRYPTO: PaperBroker("test-crypto", db)}
+               Market.CRYPTO: PaperBroker("test-crypto", db), Market.UK: PaperBroker("test-uk", db)}
     return Engine(cfg, db, brokers, notifier)
 
 
@@ -62,14 +62,18 @@ def intent(market=Market.IN, sym="RELIANCE", side=Side.BUY, qty=5, price=2900.0,
 # -------------------------------------------------------------------------- models
 
 def test_market_values():
-    assert [m.value for m in Market] == ["IN", "US", "CRYPTO"]
+    assert [m.value for m in Market] == ["IN", "US", "CRYPTO", "UK"]
 
 
 def test_config_limits_and_costs(cfg):
     assert cfg.limits_for("IN") == (50000.0, 5, 3000.0)
     assert cfg.limits_for("CRYPTO") == (100.0, 3, 10.0)
+    assert cfg.limits_for("UK") == (400.0, 5, 30.0)
     assert cfg.cost_for("IN") == cfg.cost_in_pct
     assert cfg.cost_for("CRYPTO") == cfg.cost_crypto_pct
+    assert cfg.cost_for("UK") == cfg.cost_uk_pct
+    assert cfg.to_inr(1.0, "GBP") == cfg.gbpinr
+    assert cfg.to_inr(1.0, "USD") == cfg.usdinr
     assert cfg.cost_for("US") == cfg.cost_us_pct
     assert cfg.to_inr(10.0) == 800.0
 
@@ -422,6 +426,7 @@ def test_yf_symbol_mapping():
     assert yf_symbol(Market.IN, "RELIANCE") == "RELIANCE.NS"
     assert yf_symbol(Market.US, "AAPL") == "AAPL"
     assert yf_symbol(Market.CRYPTO, "BTC-USD") == "BTC-USD"
+    assert yf_symbol(Market.UK, "BP") == "BP.L"
 
 
 def _scheduler(cfg, db, engine):
@@ -430,11 +435,11 @@ def _scheduler(cfg, db, engine):
 
 
 def test_agent_roster_size(cfg, db, engine):
-    """17 agents per market across IN/US/CRYPTO plus shared agents = 55 total."""
+    """17 agents per market across IN/US/CRYPTO/UK plus shared agents = 72 total."""
     sch, _ = _scheduler(cfg, db, engine)
     names = [j.name for j in sch.jobs]
     assert len(names) == len(set(names)), "agent names must be unique"
-    assert 50 <= len(names) <= 60
+    assert 70 <= len(names) <= 80
     for m in Market:
         market_jobs = [n for n in names if n.startswith(f"{m.value}-")]
         assert len(market_jobs) == 17, f"{m.value} should have 17 agents, got {len(market_jobs)}"
@@ -445,10 +450,11 @@ def test_agent_roster_size(cfg, db, engine):
 def test_new_agents_run_offline(cfg, db, engine):
     """Every non-network agent fn must run cleanly against a live in-memory engine."""
     sch, _ = _scheduler(cfg, db, engine)
-    network_jobs = {"IN-data", "US-data", "CRYPTO-data", "IN-research", "US-research",
-                    "CRYPTO-research", "IN-signals", "US-signals", "CRYPTO-signals",
-                    "IN-news", "US-news", "CRYPTO-news",
-                    "IN-news-pulse", "US-news-pulse", "CRYPTO-news-pulse"}
+    network_jobs = {"IN-data", "US-data", "CRYPTO-data", "UK-data",
+                    "IN-research", "US-research", "CRYPTO-research", "UK-research",
+                    "IN-signals", "US-signals", "CRYPTO-signals", "UK-signals",
+                    "IN-news", "US-news", "CRYPTO-news", "UK-news",
+                    "IN-news-pulse", "US-news-pulse", "CRYPTO-news-pulse", "UK-news-pulse"}
     engine.submit(intent(qty=5, price=100.0, stop=95.0))
     db.record_prices("IN", {"RELIANCE": 105.0, "TCS": 4000.0})
     db.record_sentiment("IN", "RELIANCE", 0.6, "bullish", "test", 4)
@@ -479,3 +485,77 @@ def test_position_audit_and_risk_scan(cfg, db, engine):
     engine.set_kill(True)
     assert "kill switch ON" in risk.fn()
     engine.set_kill(False)
+
+
+# -------------------------------------------------------------------------- UK market
+
+def test_uk_watchlist():
+    assert len(WATCHLIST[Market.UK]) == 12
+    assert len(WATCH_EXTRA[Market.UK]) == 20
+    for sym in WATCHLIST[Market.UK]:
+        assert yf_symbol(Market.UK, sym).endswith(".L")
+    watch = all_watch(True)
+    assert len(watch[Market.UK]) == 32
+
+
+def test_uk_session_hours():
+    from friday.scheduler import _SESSIONS
+    assert _SESSIONS[Market.UK] == ("08:00", "16:30", "Europe/London")
+    # A weekday mid-session London time is open; a weekend is closed.
+    import datetime as _dt
+    tue_open = _dt.datetime(2026, 6, 2, 9, 0, tzinfo=_dt.timezone.utc)  # 10:00 London
+    assert is_open(Market.UK, now=tue_open)
+    sat = _dt.datetime(2026, 6, 6, 9, 0, tzinfo=_dt.timezone.utc)  # Saturday London
+    assert not is_open(Market.UK, now=sat)
+
+
+def test_uk_limits_and_cost(cfg):
+    max_pos, max_open, max_loss = cfg.limits_for("UK")
+    assert max_pos == 400.0 and max_open == 5 and max_loss == 30.0
+    assert cfg.cost_for("UK") == cfg.cost_uk_pct
+
+
+def test_uk_trading_via_engine(cfg, db, engine):
+    """A UK order inside the limits must be approved and hold a UK position."""
+    # 0.5 x 450 = 225 GBP, within the 400 GBP UK position limit.
+    d = engine.submit(OrderIntent(Market.UK, "BP", Side.BUY, 0.5, 450.0, 430.0))
+    assert d.approved, d.reason
+    pos = engine.brokers[Market.UK].get_positions()
+    assert "BP" in pos and pos["BP"].qty == 0.5
+
+
+# -------------------------------------------------------------------------- analytics
+
+def test_analytics_portfolio_and_journal(cfg, db, engine):
+    from friday.analytics import portfolio_snapshot, render, trade_journal
+    engine.submit(OrderIntent(Market.UK, "BP", Side.BUY, 0.5, 450.0, 430.0))
+    db.record_prices("UK", {"BP": 460.0})
+    snap = portfolio_snapshot(cfg, db, engine)
+    assert snap["n_positions"] == 1
+    assert snap["markets"][Market.UK]["value"] == pytest.approx(0.5 * 460.0)
+    assert snap["total_unrealized"] == pytest.approx(0.5 * 10.0)
+
+    db.record_trade("UK", "BP", 5, 450.0, 470.0, 100.0, "take profit")
+    db.record_trade("US", "AAPL", 2, 230.0, 220.0, -20.0, "stop out")
+    jr = trade_journal(cfg, db)
+    assert jr["trades"] == 2 and jr["wins"] == 1 and jr["losses"] == 1
+    assert jr["win_rate"] == pytest.approx(50.0)
+    assert jr["total_pnl"] == pytest.approx(80.0)
+    assert jr["per_market"]["UK"]["trades"] == 1
+    assert jr["per_symbol"]["BP"]["wins"] == 1
+
+    text = render(cfg, db, engine)
+    for needle in ("PORTFOLIO", "TRADE JOURNAL", "VS BUY-AND-HOLD", "RISK STATUS", "UK"):
+        assert needle in text
+
+
+def test_analytics_risk_summary(cfg, db, engine):
+    from friday.analytics import risk_summary
+    engine.submit(OrderIntent(Market.UK, "BP", Side.BUY, 0.5, 450.0, 430.0))
+    db.record_prices("UK", {"BP": 450.0})
+    risks = risk_summary(cfg, db, engine)
+    uk = next(r for r in risks if r["market"] == "UK")
+    assert uk["positions"] == 1
+    assert uk["position_value"] == pytest.approx(0.5 * 450.0)
+    assert uk["max_position_value"] == 400.0
+    assert uk["over_limit"] is False
