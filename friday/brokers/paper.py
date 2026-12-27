@@ -11,7 +11,7 @@ import json
 import threading
 from datetime import date
 
-from ..db import DB, now_iso
+from ..db import DB
 from .base import Broker, Position
 
 

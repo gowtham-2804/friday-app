@@ -3,7 +3,7 @@
 Runs offline (no network): synthetic data only.
 """
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import pandas as pd
 import pytest

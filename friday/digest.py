@@ -16,7 +16,7 @@ def build_digest(db: DB, cfg: Config, engine) -> str:
     lines = [f"FRIDAY weekly report: week to {today.strftime('%d %b')}", ""]
 
     # 1. Running gaps: trading days with price data in the last 7 days
-    lines.append(f"Was FRIDAY running? (trading days with price data in the last 7 days)")
+    lines.append("Was FRIDAY running? (trading days with price data in the last 7 days)")
     for m in Market:
         rows = db._query(
             "SELECT DISTINCT substr(ts,1,10) AS d FROM prices WHERE market=? AND ts >= ? ORDER BY d",

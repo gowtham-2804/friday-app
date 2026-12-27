@@ -8,7 +8,7 @@ to INR with USDINR where a global, INR-denominated guard is needed.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 try:
     from dotenv import load_dotenv

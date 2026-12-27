@@ -105,10 +105,6 @@ class VoiceManager:
         return self.match_phrase(rec[:, 0])
 
     def match_phrase(self, samples) -> str:
-        try:
-            from .assistant import voice_phrases
-        except Exception:
-            voice_phrases = {}
         # Simple energy-based recognition: the phrase is the loudest speech window.
         sr = _SAMPLE_RATE
         frame = int(0.02 * sr)

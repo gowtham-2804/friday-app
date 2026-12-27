@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from .config import Config
-from .db import DB, now_iso
+from .db import DB
 from .models import Market, OrderIntent, Side
 from .notify import Notifier
 

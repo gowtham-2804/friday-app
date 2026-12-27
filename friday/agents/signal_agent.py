@@ -128,7 +128,6 @@ def backtest(bars: pd.DataFrame, stop_pct: float, sma_days: int, cost: float) ->
     trades = 0
     wins = 0
     equity = 1.0
-    peak = 1.0
     for i in range(sma_days, len(closes)):
         price = float(closes.iloc[i])
         sma = float(closes.iloc[max(0, i - sma_days):i + 1].mean())

@@ -15,29 +15,36 @@ from .models import Market
 
 
 def write(cfg: Config, db: DB, engine) -> str:
-    from .telegram import portfolio_text
 
     alive = is_alive(db)
-    rows = []
+    # Always render every market, so CRYPTO is visible even when empty.
+    sections = []
     for m in Market:
         broker = engine.brokers.get(m)
-        if broker is None:
-            continue
-        for sym, p in broker.get_positions().items():
-            prices = db.last_prices(m.value)
-            last = prices.get(sym)
-            gain = p.qty * (last - p.avg_price) if last else 0.0
-            rows.append((m.value, sym, p.qty, p.avg_price, last, gain))
+        positions = broker.get_positions() if broker is not None else {}
+        prices = db.last_prices(m.value)
+        if positions:
+            rows = "".join(
+                f"<tr><td>{m.value}</td><td>{sym}</td><td>{p.qty:g}</td><td>{p.avg_price:.2f}</td>"
+                f"<td>{prices.get(sym, float('nan')):.2f}</td>"
+                f"<td>{p.qty * (prices[sym] - p.avg_price):+.2f}</td></tr>"
+                if sym in prices else
+                f"<tr><td>{m.value}</td><td>{sym}</td><td>{p.qty:g}</td><td>{p.avg_price:.2f}</td>"
+                f"<td>-</td><td>-</td></tr>"
+                for sym, p in positions.items())
+            sections.append(f"<h3>{m.value}</h3>\n"
+                            f"<table><tr><th>Symbol</th><th>Qty</th><th>Avg</th>"
+                            f"<th>Last</th><th>Unrealised</th></tr>{rows}</table>")
+        else:
+            sections.append(f"<h3>{m.value}</h3>\n"
+                            f"<p class='muted'>no open positions</p>")
 
     orders_html = "".join(
         f"<tr><td>{str(r[1])[5:16].replace('T', ' ')}</td><td>{r[2]} {r[4].upper()} {r[5]} x "
         f"{r[3]} @ {r[6]:.2f}</td><td>{r[8]}</td><td>{str(r[9] or '')[:70]}</td></tr>"
         for r in db.recent("orders", 15))
 
-    positions_html = "".join(
-        f"<tr><td>{m}</td><td>{s}</td><td>{q:g}</td><td>{avg:.2f}</td>"
-        f"<td>{last if last is not None else '-'}</td><td>{g:+.2f}</td></tr>"
-        for m, s, q, avg, last, g in rows) or "<tr><td colspan=6 class='muted'>no open positions</td></tr>"
+    positions_html = "\n".join(sections)
 
     status = ("FRIDAY running" if alive else "FRIDAY NOT running")
     kill = "kill switch ON" if engine.kill_switch else "kill switch off"
@@ -57,7 +64,7 @@ th,td{{text-align:left;padding:6px 10px;border-bottom:1px solid #8883}} th{{back
 </style></head><body>
 <h1>FRIDAY</h1>
 <div class="muted">Updated {updated} | {status} | {kill} | {halt} | paper mode</div>
-{f"<div class='warn'><b>FRIDAY is NOT running.</b> Start it with <code>python main.py run</code>.</div>" if not alive else ""}
+{"<div class='warn'><b>FRIDAY is NOT running.</b> Start it with <code>python main.py run</code>.</div>" if not alive else ""}
 <div class="card"><h2>Open paper positions</h2>
 <table><tr><th>Market</th><th>Symbol</th><th>Qty</th><th>Avg</th><th>Last</th><th>Unrealised</th></tr>
 {positions_html}</table></div>

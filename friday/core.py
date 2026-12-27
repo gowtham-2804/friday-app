@@ -313,7 +313,6 @@ def _scoreboard_job(cfg, db, notifier, engine, market: Market):
 
     def fn():
         today = str(date.today())
-        watch = all_watch(cfg.watch_extra)[market]
         prices_today = {r["symbol"]: r["price"] for r in db._query(
             "SELECT symbol, price FROM prices WHERE market=? AND substr(ts,1,10)=? "
             "AND id=(SELECT MAX(id) FROM prices p2 WHERE p2.market=prices.market "
