@@ -161,19 +161,32 @@ def cmd_news(cfg, db, notifier, engine):
 def cmd_research(cfg, db, notifier, engine):
     agent = ResearchAgent.from_config(cfg, db, notifier)
     print('Scoring mode:', 'AI + offline fallback' if agent.llm_fn else 'offline (no key needed)')
+    grand = {"bullish": 0, "bearish": 0, "neutral": 0}
     for m in Market:
         print(f"\n{m.value}")
         res = agent.run(m)
+        local = {"bullish": 0, "bearish": 0, "neutral": 0}
         for sym in all_watch(cfg.watch_extra)[m]:
             r = res.get(sym)
             role = "" if sym in WATCHLIST[m] else " (watch only)"
             print(f"  {sym:11} {r['label']:8} {r['score']:+.2f}  {r['reason'][:70]}{role}" if r else f"  {sym:11} (failed){role}")
+            if r:
+                local[r["label"]] = local.get(r["label"], 0) + 1
+        print(f"  -- {local['bullish']} bullish, {local['neutral']} neutral, "
+              f"{local['bearish']} bearish")
+        for k in grand:
+            grand[k] += local.get(k, 0)
+    print(f"\nOverall: {grand['bullish']} bullish, {grand['neutral']} neutral, "
+          f"{grand['bearish']} bearish across all markets.")
 
 
 def cmd_signals(cfg, db, notifier, engine):
     print("Running signal agent now on paper money (ignores market hours, for testing).")
+    research = ResearchAgent.from_config(cfg, db, notifier)
+    print("Refreshing sentiment first so the signals use fresh data...")
+    for m in Market:
+        research.run(m)
     agent = SignalAgent.from_config(cfg, db, engine)
-    ResearchAgent.from_config(cfg, db, notifier)  # sentiment must exist: run `research` first
     for m in Market:
         print(f"\n{m.value}")
         for r in agent.run(m):
@@ -185,16 +198,35 @@ def cmd_backtest(cfg, db, notifier, engine):
     print("Backtest: trend rule only (no sentiment history), 1 year of daily prices.")
     print(f"Includes assumed round-trip costs (India {cfg.cost_in_pct*100:.2f}%, US {cfg.cost_us_pct*100:.2f}%, "
           f"crypto {cfg.cost_crypto_pct*100:.2f}%, edit in .env); ignores income tax.\n")
+    totals = []
     for m in Market:
         print(m.value)
+        m_totals = []
         for sym in WATCHLIST[m]:
             try:
                 r = backtest(yf_bars(yf_symbol(m, sym), "1y"), cfg.signal_stop_pct, cfg.signal_sma_days,
                              cfg.cost_for(m.value))
                 print(f"  {sym:11} trades {r['trades']:>2}  wins {r['wins']:>2}  "
                       f"strategy {r['return_pct']:+6.1f}%  buy&hold {r['buy_hold_pct']:+6.1f}%")
+                m_totals.append((r["return_pct"], r["buy_hold_pct"], r["trades"]))
             except Exception as e:
                 print(f"  {sym:11} (no data: {str(e)[:50]})")
+        if m_totals:
+            n = len(m_totals)
+            avg_strat = sum(t[0] for t in m_totals) / n
+            avg_bh = sum(t[1] for t in m_totals) / n
+            beats = sum(1 for t in m_totals if t[0] > t[1])
+            avg_trades = sum(t[2] for t in m_totals) / n
+            print(f"  -- {n} symbols: avg strategy {avg_strat:+.1f}%  avg buy&hold {avg_bh:+.1f}%  "
+                  f"({beats} of {n} beat buy&hold, {avg_trades:.0f} trades avg)\n")
+            totals.append((m.value, avg_strat, avg_bh, beats, n))
+    if totals:
+        print("OVERALL")
+        for mv, avg_strat, avg_bh, beats, n in totals:
+            verdict = "beat" if avg_strat > avg_bh else "underperformed"
+            print(f"  {mv:6} avg strategy {avg_strat:+.1f}% vs buy&hold {avg_bh:+.1f}%  "
+                  f"({beats}/{n} symbols {verdict} buy&hold)")
+        print("A backtest is a cautious rule on past data, not a promise. Keep paper trading.")
 
 
 def cmd_positions(cfg, db, notifier, engine):
@@ -401,6 +433,37 @@ def cmd_logs(cfg, db, notifier, engine):
         # row: id, ts, level, msg
         when = str(r[1])[5:16].replace("T", " ")
         print(f"  {when}  {r[2]:8} {str(r[3]).splitlines()[0][:100]}")
+
+
+def cmd_agents(cfg, db, notifier, engine):
+    """Show the last run metadata for every scheduled agent."""
+    rows = db._query(
+        "SELECT key FROM state WHERE key LIKE 'agent:%' ORDER BY key")
+    if not rows:
+        print("No agent run records yet. Run `python main.py run` or `python main.py demo`.")
+        return
+    print(f"FRIDAY agent status ({len(rows)} agents, last run each)")
+    print("=" * 72)
+    print(f"{'agent':22} {'state':9} {'runs':>5} {'errors':>6} {'sec':>6}  detail")
+    print("-" * 72)
+    for r in rows:
+        name = r["key"][len("agent:"):]
+        state = db.get_state_json(r["key"]) or {}
+        if not isinstance(state, dict):
+            state = {}
+        ok = state.get("ok", False)
+        running = state.get("running", False)
+        if running:
+            st = "running"
+        elif ok:
+            st = "ok"
+        else:
+            st = "errors"
+        runs = state.get("runs", 0)
+        errors = state.get("errors", 0)
+        secs = state.get("seconds", 0.0)
+        detail = str(state.get("detail", "") or "")[:40]
+        print(f"{name:22} {st:9} {runs:>5} {errors:>6} {secs:>6.2f}  {detail}")
 
 
 def cmd_scoreboard(cfg, db, notifier, engine):
@@ -679,7 +742,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("yfinance").setLevel(logging.CRITICAL)   # we handle missing Yahoo data ourselves; keep the log readable
     ap = argparse.ArgumentParser(prog="friday")
-    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "config", "trades", "markets", "scoreboard", "watchlist", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume", "orders", "sentiment", "logs"])
+    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "config", "trades", "markets", "scoreboard", "watchlist", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume", "orders", "sentiment", "logs", "agents"])
     ap.add_argument("arg", nargs="?", help="for 'autostart': on | off | status")
     ap.add_argument("--minimized", action="store_true", help="app: start minimised, listening in the background")
     ap.add_argument("--server", default="", help="app: connect to a FRIDAY server, e.g. http://100.x.y.z:8765")
@@ -693,6 +756,7 @@ if __name__ == "__main__":
      "kill": cmd_kill, "unkill": cmd_unkill,
      "resume": cmd_resume, "analytics": cmd_analytics,
      "orders": cmd_orders, "sentiment": cmd_sentiment, "logs": cmd_logs,
+     "agents": cmd_agents,
      "holidays": cmd_holidays, "config": cmd_config, "trades": cmd_trades,
      "markets": cmd_markets, "scoreboard": cmd_scoreboard,
      "watchlist": cmd_watchlist}[a.cmd](cfg, db, notifier, engine)

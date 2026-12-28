@@ -22,6 +22,7 @@ stock jobs respect their sessions.
     python main.py orders       # the order log (filled + rejected)
     python main.py sentiment    # recent sentiment readings
     python main.py logs         # the event log
+    python main.py agents       # last run status of every scheduled agent
     python main.py analytics    # full portfolio + trade journal with profit factor
     python main.py run          # start the always-on scheduler
 
@@ -47,14 +48,15 @@ stock jobs respect their sessions.
 ## Keyless commands
     python main.py prices | news | research | signals | backtest | holidays
     python main.py config | trades | markets | scoreboard | watchlist | analytics | report
-    python main.py orders | sentiment | logs | status | kill | unkill | resume | doctor
+    python main.py orders | sentiment | logs | agents | status | kill | unkill | resume | doctor
 No API keys needed. `research` uses an offline scorer (optional GEMINI_API_KEY / ANTHROPIC_API_KEY for AI scoring).
 `holidays` shows each market's next closures (holidays + weekends); `markets` shows live status and
 when each market next opens; `config` shows the effective limits/costs/FX from .env; `trades` lists
 recent closed trades with P&L; `orders` lists the order log (filled + rejected); `sentiment` lists
-recent sentiment readings; `logs` shows the event log; `scoreboard` shows FRIDAY vs buy&hold;
-`watchlist` shows the scan universe; `analytics` gives the full portfolio + journal report
-(`--days N` sets the journal window; includes win rate, profit factor and per-market breakdown).
+recent sentiment readings; `logs` shows the event log; `agents` shows the last run status of every
+scheduled agent (runs, errors, timing); `scoreboard` shows FRIDAY vs buy&hold; `watchlist` shows the
+scan universe; `analytics` gives the full portfolio + journal report (`--days N` sets the journal
+window; includes win rate, profit factor and per-market breakdown).
 `kill` / `unkill` toggle the kill switch; `resume` clears a risk halt after a daily-loss limit.
 
 ## Phone alerts + control (free, Telegram)

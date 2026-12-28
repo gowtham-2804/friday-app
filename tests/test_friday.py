@@ -874,3 +874,45 @@ def test_kill_unkill_resume_print_confirmation(cfg, db, engine, capsys):
     out = capsys.readouterr().out
     assert "not halted" in out
 
+
+def test_agents_command(cfg, db, engine, capsys):
+    """The agents command lists scheduled agent run metadata."""
+    import main
+    db.set_state_json("agent:in-data", {"running": False, "ok": True, "runs": 42,
+                                        "errors": 0, "seconds": 1.2, "detail": "12 prices"})
+    db.set_state_json("agent:in-signals", {"running": False, "ok": False, "runs": 10,
+                                           "errors": 2, "seconds": 0.5, "detail": "buys 1"})
+    main.cmd_agents(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY agent status" in out
+    assert "in-data" in out and "in-signals" in out
+    assert "errors" in out  # the errors column header
+
+
+def test_agents_command_empty(cfg, db, engine, capsys):
+    """The agents command shows a helpful empty state."""
+    import main
+    main.cmd_agents(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "No agent run records yet" in out
+
+
+def test_portfolio_text_includes_unrealized(cfg, db, engine):
+    """portfolio_text shows unrealized P&L against the last price and a total."""
+    from friday.telegram import portfolio_text
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    db.record_prices("IN", {"RELIANCE": 110.0})
+    text = portfolio_text(engine)
+    assert "RELIANCE" in text
+    assert "unrealised +50.00" in text  # 5 x (110 - 100)
+    assert "unrealised total: +50.00" in text
+
+
+def test_portfolio_text_no_prices(cfg, db, engine):
+    """portfolio_text omits unrealized P&L when no price is stored."""
+    from friday.telegram import portfolio_text
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    text = portfolio_text(engine)
+    assert "RELIANCE" in text
+    assert "unrealised" not in text
+
