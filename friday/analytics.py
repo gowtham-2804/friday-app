@@ -69,6 +69,11 @@ def trade_journal(cfg: Config, db: DB, since_days: int = 30) -> dict:
     losses = [r for r in rows if float(r["pnl"]) <= 0]
     total_pnl = sum(float(r["pnl"]) for r in rows)
     n = len(rows)
+    gross_win = sum(float(r["pnl"]) for r in wins)
+    gross_loss = abs(sum(float(r["pnl"]) for r in losses))
+    # profit factor: gross profit / gross loss. Infinite (None) when there are
+    # no losses to divide by — shown as 'inf' in the report.
+    profit_factor = (gross_win / gross_loss) if gross_loss > 0 else None
 
     per_symbol: dict[str, dict] = {}
     for r in rows:
@@ -99,6 +104,9 @@ def trade_journal(cfg: Config, db: DB, since_days: int = 30) -> dict:
         "avg_pnl": total_pnl / n if n else 0.0,
         "avg_win": sum(float(r["pnl"]) for r in wins) / len(wins) if wins else 0.0,
         "avg_loss": sum(float(r["pnl"]) for r in losses) / len(losses) if losses else 0.0,
+        "gross_win": gross_win,
+        "gross_loss": gross_loss,
+        "profit_factor": profit_factor,
         "per_symbol": per_symbol,
         "per_market": per_market,
         "recent": [{"ts": r["ts"], "market": r["market"], "symbol": r["symbol"],
@@ -179,6 +187,10 @@ def render(cfg: Config, db: DB, engine, days: int = 30) -> str:
                  f"  win rate: {jr['win_rate']:.1f}%")
     lines.append(f"  total P&L: {jr['total_pnl']:+,.2f}  avg/trade: {jr['avg_pnl']:+,.2f}"
                  f"  avg win: {jr['avg_win']:+,.2f}  avg loss: {jr['avg_loss']:+,.2f}")
+    pf = jr.get("profit_factor")
+    pf_s = f"{pf:.2f}" if pf is not None else "inf (no losses)"
+    lines.append(f"  profit factor: {pf_s}  (gross win {jr['gross_win']:+,.2f} / "
+                 f"gross loss {jr['gross_loss']:+,.2f})")
     if jr["per_market"]:
         lines.append("  per market: " + "  ".join(
             f"{k} {v['trades']}t/{v['wins']}w {v['pnl']:+,.2f}" for k, v in jr["per_market"].items()))

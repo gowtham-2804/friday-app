@@ -19,6 +19,13 @@ stock jobs respect their sessions.
     python main.py markets      # live market status + next open times
     python main.py config       # effective limits, costs and FX from .env
     python main.py watchlist    # the scan universe per market
+    python main.py orders       # the order log (filled + rejected)
+    python main.py sentiment    # recent sentiment readings
+    python main.py logs         # the event log
+    python main.py agents       # last run status of every scheduled agent
+    python main.py analytics    # full portfolio + trade journal with profit factor
+    python main.py export trades    # export trade history to a CSV
+    python main.py reset all     # clear paper positions (keeps trade history)
     python main.py run          # start the always-on scheduler
 
 ## Design
@@ -40,14 +47,61 @@ stock jobs respect their sessions.
   win rate / expectancy of closed trades, FRIDAY vs buy-and-hold benchmark, and a per-market
   risk summary. Read-only: it never trades. Run with `python main.py analytics`.
 
+## Project structure
+```
+main.py                 CLI entry point: all commands (run, demo, analytics, trades,
+                        orders, sentiment, logs, agents, reset, export, doctor, ...)
+requirements.txt        core deps (requests, yfinance, vaderSentiment, defusedxml, ...)
+requirements-voice.txt  optional sounddevice for voice wake-up
+.env.example            every configurable key, commented
+START_FRIDAY.bat        Windows: launch the always-on trading core
+START_FRIDAY_APP.bat    Windows: launch the app window
+friday/
+  models.py             Market (IN/US/CRYPTO/UK), Side, OrderIntent
+  config.py             .env -> typed Config; per-market limits, costs, FX
+  db.py                 SQLite (events/orders/prices/trades/sentiment/scoreboard/state)
+  engine.py             risk rules -> broker -> db -> alert; kill switch, risk halt
+  core.py + scheduler.py always-on job scheduler (72 agents), market-hours logic
+  holidays.py           deterministic IN/US/UK calendars (weekends + holidays)
+  brokers/              base interface, paper simulator, Alpaca paper (US)
+  agents/               data, news, research, signal agents
+  analytics.py          portfolio + trade journal + risk summary (read-only)
+  report.py             trade report builder
+  digest.py             weekly report
+  sentiment_check.py    sentiment-vs-move experiment
+  lab.py                multi-rule strategy lab (train/test split)
+  api.py                Local/Remote HTTP API for the app window
+  app.py                tkinter dashboard window
+  dashboard.py          standalone dashboard.html writer (legacy browser view)
+  assistant.py          typed/voice command interpreter
+  voice.py              clap wake-up + phrase listening (STT not bundled)
+  telegram.py           Telegram bot (alerts + phone control)
+  notify.py / alerts.py alert fan-out + email/desktop channels
+  heartbeat.py          liveness + healthchecks.io ping
+  lock.py               single-instance lock (one FRIDAY at a time)
+  power.py              keep-PC-awake (Windows)
+  autostart.py          Windows Run-key autostart
+  appstate.py           app window state (last active, briefing timestamps)
+tests/test_friday.py    85 offline tests (engine, brokers, scheduler, analytics, CLI)
+```
+
 ## Keyless commands
     python main.py prices | news | research | signals | backtest | holidays
     python main.py config | trades | markets | scoreboard | watchlist | analytics | report
+    python main.py orders | sentiment | logs | agents | status | kill | unkill | resume | doctor
+    python main.py reset | export | digest
 No API keys needed. `research` uses an offline scorer (optional GEMINI_API_KEY / ANTHROPIC_API_KEY for AI scoring).
 `holidays` shows each market's next closures (holidays + weekends); `markets` shows live status and
 when each market next opens; `config` shows the effective limits/costs/FX from .env; `trades` lists
-recent closed trades with P&L; `scoreboard` shows FRIDAY vs buy&hold; `watchlist` shows the scan
-universe; `analytics` gives the full portfolio + journal report (`--days N` sets the journal window).
+recent closed trades with P&L; `orders` lists the order log (filled + rejected); `sentiment` lists
+recent sentiment readings; `logs` shows the event log; `agents` shows the last run status of every
+scheduled agent (runs, errors, timing); `scoreboard` shows FRIDAY vs buy&hold; `watchlist` shows the
+scan universe; `analytics` gives the full portfolio + journal report (`--days N` sets the journal
+window; includes win rate, profit factor and per-market breakdown).
+`kill` / `unkill` toggle the kill switch; `resume` clears a risk halt after a daily-loss limit.
+`reset <IN|US|CRYPTO|UK|all>` clears open paper positions (trade history is kept);
+`export [trades|orders|sentiment|positions]` writes a CSV for Excel/pandas;
+`digest --send` delivers the weekly report through your alert channels (default: print to console).
 
 ## Phone alerts + control (free, Telegram)
     1. In Telegram, message @BotFather, send /newbot, copy the token.

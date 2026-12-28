@@ -778,3 +778,243 @@ def test_next_closures():
     assert len(closures) == 3
     assert all(not is_trading_day(Market.US, d) for d in closures)
     assert closures[0] > after
+
+
+# -------------------------------------------------------------------------- new commands
+
+def test_profit_factor_with_wins_and_losses(cfg, db):
+    """Profit factor is gross win / gross loss."""
+    from friday import analytics
+    db.record_trade("IN", "RELIANCE", 5, 2900, 2950, 250.0, "take profit")   # win
+    db.record_trade("IN", "TCS", 5, 4000, 4100, 500.0, "take profit")       # win
+    db.record_trade("IN", "INFY", 5, 1500, 1450, -250.0, "stop-loss hit")   # loss
+    jr = analytics.trade_journal(cfg, db, since_days=30)
+    assert jr["profit_factor"] == pytest.approx(750.0 / 250.0)  # 3.0
+    assert jr["gross_win"] == pytest.approx(750.0)
+    assert jr["gross_loss"] == pytest.approx(250.0)
+
+
+def test_profit_factor_no_losses(cfg, db):
+    """With no losing trades, profit factor is None (displayed as inf)."""
+    from friday import analytics
+    db.record_trade("IN", "RELIANCE", 5, 2900, 2950, 250.0, "take profit")
+    jr = analytics.trade_journal(cfg, db, since_days=30)
+    assert jr["profit_factor"] is None
+
+
+def test_profit_factor_rendered(cfg, db, engine):
+    """The analytics report prints the profit factor line."""
+    from friday import analytics
+    db.record_trade("IN", "RELIANCE", 5, 2900, 2950, 250.0, "take profit")
+    db.record_trade("IN", "INFY", 5, 1500, 1450, -250.0, "stop-loss hit")
+    out = analytics.render(cfg, db, engine, 30)
+    assert "profit factor: 1.00" in out
+
+
+def test_orders_command(cfg, db, engine, capsys):
+    """The orders command lists logged orders and a summary count."""
+    import main
+    engine.submit(intent(qty=5, price=2900.0, stop=2800.0))
+    engine.submit(intent(sym="TCS", qty=1, price=4000.0))  # no stop -> rejected
+    main.cmd_orders(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY order log" in out
+    assert "1 filled" in out and "1 rejected" in out
+    assert "RELIANCE" in out and "TCS" in out
+
+
+def test_sentiment_command(cfg, db, engine, capsys):
+    """The sentiment command lists recorded readings."""
+    import main
+    db.record_sentiment("IN", "RELIANCE", 0.6, "positive", "good news", 4)
+    main.cmd_sentiment(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY sentiment readings" in out
+    assert "RELIANCE" in out
+    assert "positive" in out
+
+
+def test_sentiment_command_empty(cfg, db, engine, capsys):
+    """The sentiment command shows a helpful empty state."""
+    import main
+    main.cmd_sentiment(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "no sentiment data yet" in out
+
+
+def test_logs_command(cfg, db, engine, capsys):
+    """The logs command lists recorded events."""
+    import main
+    db.log("info", "a normal event")
+    db.log("critical", "a critical event")
+    main.cmd_logs(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY event log" in out
+    assert "a normal event" in out
+    assert "a critical event" in out
+
+
+def test_kill_unkill_resume_print_confirmation(cfg, db, engine, capsys):
+    """kill/unkill/resume print console confirmation and are idempotent."""
+    import main
+    main.cmd_kill(cfg, db, None, engine)
+    assert engine.kill_switch is True
+    main.cmd_kill(cfg, db, None, engine)  # idempotent
+    out = capsys.readouterr().out
+    assert "Kill switch turned ON" in out and "already ON" in out
+
+    main.cmd_unkill(cfg, db, None, engine)
+    assert engine.kill_switch is False
+    main.cmd_unkill(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "turned OFF" in out and "already off" in out
+
+    # resume with no active halt reports that nothing needs clearing.
+    main.cmd_resume(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "not halted" in out
+
+
+def test_agents_command(cfg, db, engine, capsys):
+    """The agents command lists scheduled agent run metadata."""
+    import main
+    db.set_state_json("agent:in-data", {"running": False, "ok": True, "runs": 42,
+                                        "errors": 0, "seconds": 1.2, "detail": "12 prices"})
+    db.set_state_json("agent:in-signals", {"running": False, "ok": False, "runs": 10,
+                                           "errors": 2, "seconds": 0.5, "detail": "buys 1"})
+    main.cmd_agents(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY agent status" in out
+    assert "in-data" in out and "in-signals" in out
+    assert "errors" in out  # the errors column header
+
+
+def test_agents_command_empty(cfg, db, engine, capsys):
+    """The agents command shows a helpful empty state."""
+    import main
+    main.cmd_agents(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "No agent run records yet" in out
+
+
+def test_portfolio_text_includes_unrealized(cfg, db, engine):
+    """portfolio_text shows unrealized P&L against the last price and a total."""
+    from friday.telegram import portfolio_text
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    db.record_prices("IN", {"RELIANCE": 110.0})
+    text = portfolio_text(engine)
+    assert "RELIANCE" in text
+    assert "unrealised +50.00" in text  # 5 x (110 - 100)
+    assert "unrealised total: +50.00" in text
+
+
+def test_portfolio_text_no_prices(cfg, db, engine):
+    """portfolio_text omits unrealized P&L when no price is stored."""
+    from friday.telegram import portfolio_text
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    text = portfolio_text(engine)
+    assert "RELIANCE" in text
+    assert "unrealised" not in text
+
+
+# -------------------------------------------------------------------------- reset / export / halt
+
+def test_engine_clear_positions(cfg, db, engine):
+    """clear_positions wipes live paper positions but keeps trade history."""
+    engine.submit(intent(qty=5, price=2900.0, stop=2800.0))
+    assert engine.open_position_count(Market.IN) == 1
+    ok, msg = engine.clear_positions(Market.IN)
+    assert ok is True
+    assert "1 position" in msg
+    assert engine.open_position_count(Market.IN) == 0
+
+
+def test_reset_command(cfg, db, engine, capsys):
+    """The reset command clears positions for a market."""
+    import main
+    engine.submit(intent(qty=5, price=2900.0, stop=2800.0))
+    main.OPTIONS["reset_target"] = "IN"
+    try:
+        main.cmd_reset(cfg, db, None, engine)
+    finally:
+        main.OPTIONS["reset_target"] = ""
+    out = capsys.readouterr().out
+    assert "Resetting paper positions in IN" in out
+    assert engine.open_position_count(Market.IN) == 0
+
+
+def test_reset_command_bad_target(cfg, db, engine, capsys):
+    """The reset command rejects an unknown market."""
+    import main
+    main.OPTIONS["reset_target"] = "XX"
+    try:
+        main.cmd_reset(cfg, db, None, engine)
+    finally:
+        main.OPTIONS["reset_target"] = ""
+    out = capsys.readouterr().out
+    assert "Usage" in out
+
+
+def test_export_trades(cfg, db, engine, tmp_path, monkeypatch):
+    """The export command writes a CSV of trades."""
+    import main
+    db.record_trade("IN", "RELIANCE", 5, 2900, 2950, 250.0, "take profit")
+    monkeypatch.chdir(tmp_path)
+    main.OPTIONS["export_kind"] = "trades"
+    try:
+        main.cmd_export(cfg, db, None, engine)
+    finally:
+        main.OPTIONS["export_kind"] = ""
+    data = (tmp_path / "friday_trades.csv").read_text()
+    assert "id,ts,market,symbol,qty,entry,exit,pnl,reason" in data
+    assert "RELIANCE" in data
+
+
+def test_export_positions(cfg, db, engine, tmp_path, monkeypatch):
+    """The export command writes a CSV of open positions."""
+    import main
+    engine.submit(intent(qty=5, price=2900.0, stop=2800.0))
+    db.record_prices("IN", {"RELIANCE": 2950.0})
+    monkeypatch.chdir(tmp_path)
+    main.OPTIONS["export_kind"] = "positions"
+    try:
+        main.cmd_export(cfg, db, None, engine)
+    finally:
+        main.OPTIONS["export_kind"] = ""
+    data = (tmp_path / "friday_positions.csv").read_text()
+    assert "market,symbol,qty,avg_price,last,unrealised,stop" in data
+    assert "RELIANCE" in data
+
+
+def test_daily_loss_halt(cfg, db, engine):
+    """A big unrealised loss triggers the per-market daily-loss halt."""
+    engine.submit(intent(qty=5, price=2900.0, stop=2800.0))
+    db.record_prices("IN", {"RELIANCE": 2000.0})  # -4500 unrealised, limit is 3000
+    d = engine.submit(intent(sym="TCS", qty=5, price=4000.0, stop=3900.0))
+    assert d.approved is False
+    assert "daily loss limit" in d.reason
+    assert engine.halted is True
+    engine.resume()
+    assert engine.halted is False
+
+
+def test_doctor_with_engine(cfg, db, engine):
+    """Doctor reports core-alive and the safety switches when given an engine."""
+    from friday.doctor import run_checks
+    names = [c[0] for c in run_checks(cfg, db, engine)]
+    assert "core alive" in names
+    assert "kill switch" in names
+    assert "risk halt" in names
+
+
+def test_dashboard_command(cfg, db, engine, tmp_path, monkeypatch, capsys):
+    """The dashboard command writes a standalone dashboard.html."""
+    import main
+    monkeypatch.chdir(tmp_path)
+    main.cmd_dashboard(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "dashboard.html" in out
+    html = (tmp_path / "dashboard.html").read_text()
+    assert "FRIDAY" in html
+    assert "<title>FRIDAY dashboard</title>" in html
+
