@@ -1006,3 +1006,15 @@ def test_doctor_with_engine(cfg, db, engine):
     assert "kill switch" in names
     assert "risk halt" in names
 
+
+def test_dashboard_command(cfg, db, engine, tmp_path, monkeypatch, capsys):
+    """The dashboard command writes a standalone dashboard.html."""
+    import main
+    monkeypatch.chdir(tmp_path)
+    main.cmd_dashboard(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "dashboard.html" in out
+    html = (tmp_path / "dashboard.html").read_text()
+    assert "FRIDAY" in html
+    assert "<title>FRIDAY dashboard</title>" in html
+

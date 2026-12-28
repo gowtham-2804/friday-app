@@ -104,8 +104,9 @@ class SignalAgent:
                     "reason": "no fresh sentiment"}
         if sentiment >= self.cfg.signal_buy_sentiment and price > sma_long:
             max_pos_value = self.cfg.limits_for(market.value)[0]
+            # Aim for the largest whole qty whose value fits the position limit;
+            # the engine still rejects if held value + this exceeds the limit.
             qty = max(1, int(max_pos_value / price))
-            qty = min(qty, max(1, int(max_pos_value / price)))  # never trade above the limit
             stop = round(price * (1 - self.cfg.signal_stop_pct), 2)
             intent = OrderIntent(market, sym, Side.BUY, qty, price, stop,
                                  reason=f"sentiment {sentiment:+.2f} and uptrend ({price:.2f} > {sma_long:.2f})")

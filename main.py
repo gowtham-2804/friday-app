@@ -601,7 +601,12 @@ def cmd_sentiment_check(cfg, db, notifier, engine):
 
 
 def cmd_dashboard(cfg, db, notifier, engine):
-    print("The dashboard now lives in the FRIDAY app window (no browser). Start it with:  python main.py app")
+    """Regenerate the standalone dashboard.html (open it in a browser, or run `app`)."""
+    from friday.dashboard import write
+    msg = write(cfg, db, engine)
+    print(msg)
+    print("Open dashboard.html in a browser. It auto-refreshes every 60s.")
+    print("The live app window (python main.py app) is the primary dashboard.")
 
 
 def cmd_digest(cfg, db, notifier, engine):

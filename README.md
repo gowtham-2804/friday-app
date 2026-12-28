@@ -47,6 +47,44 @@ stock jobs respect their sessions.
   win rate / expectancy of closed trades, FRIDAY vs buy-and-hold benchmark, and a per-market
   risk summary. Read-only: it never trades. Run with `python main.py analytics`.
 
+## Project structure
+```
+main.py                 CLI entry point: all commands (run, demo, analytics, trades,
+                        orders, sentiment, logs, agents, reset, export, doctor, ...)
+requirements.txt        core deps (requests, yfinance, vaderSentiment, defusedxml, ...)
+requirements-voice.txt  optional sounddevice for voice wake-up
+.env.example            every configurable key, commented
+START_FRIDAY.bat        Windows: launch the always-on trading core
+START_FRIDAY_APP.bat    Windows: launch the app window
+friday/
+  models.py             Market (IN/US/CRYPTO/UK), Side, OrderIntent
+  config.py             .env -> typed Config; per-market limits, costs, FX
+  db.py                 SQLite (events/orders/prices/trades/sentiment/scoreboard/state)
+  engine.py             risk rules -> broker -> db -> alert; kill switch, risk halt
+  core.py + scheduler.py always-on job scheduler (72 agents), market-hours logic
+  holidays.py           deterministic IN/US/UK calendars (weekends + holidays)
+  brokers/              base interface, paper simulator, Alpaca paper (US)
+  agents/               data, news, research, signal agents
+  analytics.py          portfolio + trade journal + risk summary (read-only)
+  report.py             trade report builder
+  digest.py             weekly report
+  sentiment_check.py    sentiment-vs-move experiment
+  lab.py                multi-rule strategy lab (train/test split)
+  api.py                Local/Remote HTTP API for the app window
+  app.py                tkinter dashboard window
+  dashboard.py          standalone dashboard.html writer (legacy browser view)
+  assistant.py          typed/voice command interpreter
+  voice.py              clap wake-up + phrase listening (STT not bundled)
+  telegram.py           Telegram bot (alerts + phone control)
+  notify.py / alerts.py alert fan-out + email/desktop channels
+  heartbeat.py          liveness + healthchecks.io ping
+  lock.py               single-instance lock (one FRIDAY at a time)
+  power.py              keep-PC-awake (Windows)
+  autostart.py          Windows Run-key autostart
+  appstate.py           app window state (last active, briefing timestamps)
+tests/test_friday.py    85 offline tests (engine, brokers, scheduler, analytics, CLI)
+```
+
 ## Keyless commands
     python main.py prices | news | research | signals | backtest | holidays
     python main.py config | trades | markets | scoreboard | watchlist | analytics | report

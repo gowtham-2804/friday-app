@@ -41,5 +41,8 @@ friday_orders.csv
 friday_sentiment.csv
 friday_positions.csv
 
+# Generated browser dashboard (regenerate with `python main.py dashboard`)
+dashboard.html
+
 # Filesystem artifacts (seen on mounted/network drives)
 .fuse_hidden*
