@@ -357,6 +357,52 @@ def cmd_trades(cfg, db, notifier, engine):
               f"exit {exit:>9.2f}  P&L {pnl:>+10.2f}  {str(reason)[:40]}")
 
 
+def cmd_orders(cfg, db, notifier, engine):
+    """Show recent orders (buys, sells and rejections) from the order log."""
+    rows = db.recent("orders", 25)
+    print("FRIDAY order log (newest first)")
+    print("=" * 44)
+    if not rows:
+        print("  (no orders yet)")
+        return
+    filled = sum(1 for r in rows if str(r[8]).lower() == "filled")
+    rej = sum(1 for r in rows if str(r[8]).lower() == "rejected")
+    print(f"  {len(rows)} shown — {filled} filled, {rej} rejected")
+    print()
+    print("\n".join(format_orders(rows)))
+
+
+def cmd_sentiment(cfg, db, notifier, engine):
+    """Show recent sentiment readings recorded by the news agent."""
+    rows = db.recent("sentiment", 25)
+    print("FRIDAY sentiment readings (newest first)")
+    print("=" * 44)
+    if not rows:
+        print("  (no sentiment data yet — the news agent runs during sessions)")
+        return
+    for r in rows:
+        # row: id, ts, market, symbol, score, label, reason, n_headlines
+        when = str(r[1])[5:16].replace("T", " ")
+        bar = "+" * max(1, int(abs(float(r[4])) * 20))
+        print(f"  {when}  {r[2]:6} {r[3]:11}  {float(r[4]):+.2f} "
+              f"[{str(r[5])[:10]:10}] {bar}  ({r[7]} headlines)")
+        print(f"           {str(r[6])[:80]}")
+
+
+def cmd_logs(cfg, db, notifier, engine):
+    """Show recent events from the log (all levels, not just alerts)."""
+    rows = db.recent("events", 25)
+    print("FRIDAY event log (newest first)")
+    print("=" * 44)
+    if not rows:
+        print("  (no events logged yet)")
+        return
+    for r in rows:
+        # row: id, ts, level, msg
+        when = str(r[1])[5:16].replace("T", " ")
+        print(f"  {when}  {r[2]:8} {str(r[3]).splitlines()[0][:100]}")
+
+
 def cmd_scoreboard(cfg, db, notifier, engine):
     """Show the FRIDAY-vs-buy&hold scoreboard recorded by the scoreboard agent."""
     rows = db.scoreboard_rows(days=30)
@@ -548,6 +594,33 @@ def cmd_doctor(cfg, db, notifier, engine):
     print(format_checks(run_checks(cfg, db)))
 
 
+def cmd_kill(cfg, db, notifier, engine):
+    """Turn the kill switch on: block all new buys until cleared."""
+    if engine.kill_switch:
+        print("Kill switch is already ON.")
+        return
+    engine.set_kill(True)
+    print("Kill switch turned ON. No new buys will be placed until you clear it.")
+
+
+def cmd_unkill(cfg, db, notifier, engine):
+    """Turn the kill switch off."""
+    if not engine.kill_switch:
+        print("Kill switch is already off.")
+        return
+    engine.set_kill(False)
+    print("Kill switch turned OFF. Trading may resume.")
+
+
+def cmd_resume(cfg, db, notifier, engine):
+    """Clear a risk halt (daily-loss limit) so buys can be submitted again."""
+    if not engine.halted:
+        print("No active risk halt — FRIDAY is not halted.")
+        return
+    engine.resume()
+    print("Risk halt cleared. Buys are allowed again.")
+
+
 def cmd_status(cfg, db, notifier, engine):
     print("kill switch:", "ON" if engine.kill_switch else "off", "| halted:", "YES" if engine.halted else "no")
     for m in Market:
@@ -606,7 +679,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("yfinance").setLevel(logging.CRITICAL)   # we handle missing Yahoo data ourselves; keep the log readable
     ap = argparse.ArgumentParser(prog="friday")
-    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "config", "trades", "markets", "scoreboard", "watchlist", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume"])
+    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "config", "trades", "markets", "scoreboard", "watchlist", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume", "orders", "sentiment", "logs"])
     ap.add_argument("arg", nargs="?", help="for 'autostart': on | off | status")
     ap.add_argument("--minimized", action="store_true", help="app: start minimised, listening in the background")
     ap.add_argument("--server", default="", help="app: connect to a FRIDAY server, e.g. http://100.x.y.z:8765")
@@ -617,8 +690,9 @@ if __name__ == "__main__":
         sys.exit(cmd_autostart(a.arg or "status"))
     cfg, db, notifier, engine = build()
     {"run": cmd_run, "demo": cmd_demo, "prices": cmd_prices, "news": cmd_news, "research": cmd_research, "signals": cmd_signals, "backtest": cmd_backtest, "positions": cmd_positions, "sweep": cmd_sweep, "telegram-setup": cmd_telegram_setup, "alert-test": cmd_alert_test, "report": cmd_report, "lab": cmd_lab, "sentiment-check": cmd_sentiment_check, "dashboard": cmd_dashboard, "digest": cmd_digest, "doctor": cmd_doctor, "serve": cmd_serve, "app": cmd_app, "voice-test": cmd_voice_test, "clap-calibrate": cmd_clap_calibrate, "status": cmd_status,
-     "kill": lambda *x: engine.set_kill(True), "unkill": lambda *x: engine.set_kill(False),
-     "resume": lambda *x: engine.resume(), "analytics": cmd_analytics,
+     "kill": cmd_kill, "unkill": cmd_unkill,
+     "resume": cmd_resume, "analytics": cmd_analytics,
+     "orders": cmd_orders, "sentiment": cmd_sentiment, "logs": cmd_logs,
      "holidays": cmd_holidays, "config": cmd_config, "trades": cmd_trades,
      "markets": cmd_markets, "scoreboard": cmd_scoreboard,
      "watchlist": cmd_watchlist}[a.cmd](cfg, db, notifier, engine)

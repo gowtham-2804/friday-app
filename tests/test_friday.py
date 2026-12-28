@@ -778,3 +778,99 @@ def test_next_closures():
     assert len(closures) == 3
     assert all(not is_trading_day(Market.US, d) for d in closures)
     assert closures[0] > after
+
+
+# -------------------------------------------------------------------------- new commands
+
+def test_profit_factor_with_wins_and_losses(cfg, db):
+    """Profit factor is gross win / gross loss."""
+    from friday import analytics
+    db.record_trade("IN", "RELIANCE", 5, 2900, 2950, 250.0, "take profit")   # win
+    db.record_trade("IN", "TCS", 5, 4000, 4100, 500.0, "take profit")       # win
+    db.record_trade("IN", "INFY", 5, 1500, 1450, -250.0, "stop-loss hit")   # loss
+    jr = analytics.trade_journal(cfg, db, since_days=30)
+    assert jr["profit_factor"] == pytest.approx(750.0 / 250.0)  # 3.0
+    assert jr["gross_win"] == pytest.approx(750.0)
+    assert jr["gross_loss"] == pytest.approx(250.0)
+
+
+def test_profit_factor_no_losses(cfg, db):
+    """With no losing trades, profit factor is None (displayed as inf)."""
+    from friday import analytics
+    db.record_trade("IN", "RELIANCE", 5, 2900, 2950, 250.0, "take profit")
+    jr = analytics.trade_journal(cfg, db, since_days=30)
+    assert jr["profit_factor"] is None
+
+
+def test_profit_factor_rendered(cfg, db, engine):
+    """The analytics report prints the profit factor line."""
+    from friday import analytics
+    db.record_trade("IN", "RELIANCE", 5, 2900, 2950, 250.0, "take profit")
+    db.record_trade("IN", "INFY", 5, 1500, 1450, -250.0, "stop-loss hit")
+    out = analytics.render(cfg, db, engine, 30)
+    assert "profit factor: 1.00" in out
+
+
+def test_orders_command(cfg, db, engine, capsys):
+    """The orders command lists logged orders and a summary count."""
+    import main
+    engine.submit(intent(qty=5, price=2900.0, stop=2800.0))
+    engine.submit(intent(sym="TCS", qty=1, price=4000.0))  # no stop -> rejected
+    main.cmd_orders(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY order log" in out
+    assert "1 filled" in out and "1 rejected" in out
+    assert "RELIANCE" in out and "TCS" in out
+
+
+def test_sentiment_command(cfg, db, engine, capsys):
+    """The sentiment command lists recorded readings."""
+    import main
+    db.record_sentiment("IN", "RELIANCE", 0.6, "positive", "good news", 4)
+    main.cmd_sentiment(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY sentiment readings" in out
+    assert "RELIANCE" in out
+    assert "positive" in out
+
+
+def test_sentiment_command_empty(cfg, db, engine, capsys):
+    """The sentiment command shows a helpful empty state."""
+    import main
+    main.cmd_sentiment(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "no sentiment data yet" in out
+
+
+def test_logs_command(cfg, db, engine, capsys):
+    """The logs command lists recorded events."""
+    import main
+    db.log("info", "a normal event")
+    db.log("critical", "a critical event")
+    main.cmd_logs(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY event log" in out
+    assert "a normal event" in out
+    assert "a critical event" in out
+
+
+def test_kill_unkill_resume_print_confirmation(cfg, db, engine, capsys):
+    """kill/unkill/resume print console confirmation and are idempotent."""
+    import main
+    main.cmd_kill(cfg, db, None, engine)
+    assert engine.kill_switch is True
+    main.cmd_kill(cfg, db, None, engine)  # idempotent
+    out = capsys.readouterr().out
+    assert "Kill switch turned ON" in out and "already ON" in out
+
+    main.cmd_unkill(cfg, db, None, engine)
+    assert engine.kill_switch is False
+    main.cmd_unkill(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "turned OFF" in out and "already off" in out
+
+    # resume with no active halt reports that nothing needs clearing.
+    main.cmd_resume(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "not halted" in out
+
