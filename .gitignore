@@ -35,5 +35,11 @@ desktop.ini
 # Local backups made by deploy/backup.sh
 backups/
 
+# CSV exports produced by `python main.py export`
+friday_trades.csv
+friday_orders.csv
+friday_sentiment.csv
+friday_positions.csv
+
 # Filesystem artifacts (seen on mounted/network drives)
 .fuse_hidden*

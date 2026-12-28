@@ -124,6 +124,21 @@ class PaperBroker(Broker):
             self.stops.pop(symbol, None)
             self._save()
 
+    def clear(self) -> int:
+        """Close out every open position and reset the bookkeeping.
+
+        Used by the `reset` command to start a fresh paper portfolio. Trade
+        history in the trades/orders tables is left untouched so analytics still
+        works. Returns the number of positions cleared.
+        """
+        with self._lock:
+            n = len(self.positions)
+            self.positions = {}
+            self.stops = {}
+            self.realized = 0.0
+            self._save()
+            return n
+
     # ---------- inspection ----------
 
     def mark_day(self) -> None:

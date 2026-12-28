@@ -24,6 +24,8 @@ stock jobs respect their sessions.
     python main.py logs         # the event log
     python main.py agents       # last run status of every scheduled agent
     python main.py analytics    # full portfolio + trade journal with profit factor
+    python main.py export trades    # export trade history to a CSV
+    python main.py reset all     # clear paper positions (keeps trade history)
     python main.py run          # start the always-on scheduler
 
 ## Design
@@ -49,6 +51,7 @@ stock jobs respect their sessions.
     python main.py prices | news | research | signals | backtest | holidays
     python main.py config | trades | markets | scoreboard | watchlist | analytics | report
     python main.py orders | sentiment | logs | agents | status | kill | unkill | resume | doctor
+    python main.py reset | export | digest
 No API keys needed. `research` uses an offline scorer (optional GEMINI_API_KEY / ANTHROPIC_API_KEY for AI scoring).
 `holidays` shows each market's next closures (holidays + weekends); `markets` shows live status and
 when each market next opens; `config` shows the effective limits/costs/FX from .env; `trades` lists
@@ -58,6 +61,9 @@ scheduled agent (runs, errors, timing); `scoreboard` shows FRIDAY vs buy&hold; `
 scan universe; `analytics` gives the full portfolio + journal report (`--days N` sets the journal
 window; includes win rate, profit factor and per-market breakdown).
 `kill` / `unkill` toggle the kill switch; `resume` clears a risk halt after a daily-loss limit.
+`reset <IN|US|CRYPTO|UK|all>` clears open paper positions (trade history is kept);
+`export [trades|orders|sentiment|positions]` writes a CSV for Excel/pandas;
+`digest --send` delivers the weekly report through your alert channels (default: print to console).
 
 ## Phone alerts + control (free, Telegram)
     1. In Telegram, message @BotFather, send /newbot, copy the token.

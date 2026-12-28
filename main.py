@@ -119,7 +119,8 @@ def cmd_serve(cfg, db, notifier, engine):
 def cmd_demo(cfg, db, notifier, engine):
     # Demo runs in a throwaway in-memory world so it never touches your real paper positions.
     db = DB(":memory:"); notifier = Notifier(db)
-    engine = Engine(cfg, db, {Market.IN: PaperBroker("demo-in"), Market.US: PaperBroker("demo-us")}, notifier)
+    engine = Engine(cfg, db, {Market.IN: PaperBroker("demo-in", db),
+                              Market.US: PaperBroker("demo-us", db)}, notifier)
     I = lambda m, sym, side, q, p, sl=None: OrderIntent(m, sym, side, q, p, sl, reason="demo")
     print("Both markets are checked by the same risk engine:\n")
     tests = [
@@ -135,6 +136,15 @@ def cmd_demo(cfg, db, notifier, engine):
     d = engine.submit(I(Market.IN, "INFY", Side.BUY, 5, 1500, 1450))
     print(f"{'buy while kill switch ON':28} -> {'APPROVED' if d.approved else 'REJECTED: ' + d.reason}")
     engine.set_kill(False)
+
+    # Daily-loss halt: the held RELIANCE position drops sharply, pushing the
+    # market's day P&L past its loss limit, so the next buy must be halted.
+    db.record_prices("IN", {"RELIANCE": 2000.0})  # 2900 -> 2000 = big unrealised loss
+    d = engine.submit(I(Market.IN, "TCS", Side.BUY, 5, 4000, 3900))
+    print(f"{'buy after day loss limit hit':28} -> {'APPROVED' if d.approved else 'REJECTED: ' + d.reason}")
+    print(f"{'  (engine halted: ' + str(engine.halted) + ')':28}")
+    engine.resume()
+    print(f"{'resume clears the halt':28} -> halted now {engine.halted}")
 
 
 def cmd_prices(cfg, db, notifier, engine):
@@ -389,6 +399,53 @@ def cmd_trades(cfg, db, notifier, engine):
               f"exit {exit:>9.2f}  P&L {pnl:>+10.2f}  {str(reason)[:40]}")
 
 
+def cmd_export(cfg, db, notifier, engine):
+    """Export data to CSV: `export [trades|orders|positions|sentiment]`.
+
+    Defaults to trades. Written to CSV files in the working directory so you
+    can open them in Excel / pandas. Trade history is always preserved.
+    """
+    kind = (OPTIONS.get("export_kind") or "trades").strip().lower()
+    if kind == "trades":
+        rows = db.all_trades()
+        cols = ["id", "ts", "market", "symbol", "qty", "entry", "exit", "pnl", "reason"]
+        fname = "friday_trades.csv"
+    elif kind == "orders":
+        rows = db._query("SELECT * FROM orders ORDER BY id")
+        cols = ["id", "ts", "market", "symbol", "side", "qty", "price", "stop_loss",
+                "status", "reason", "broker_order_id", "source"]
+        fname = "friday_orders.csv"
+    elif kind == "sentiment":
+        rows = db._query("SELECT * FROM sentiment ORDER BY id")
+        cols = ["id", "ts", "market", "symbol", "score", "label", "reason", "n_headlines"]
+        fname = "friday_sentiment.csv"
+    elif kind == "positions":
+        rows = []
+        for m in Market:
+            b = engine.brokers.get(m)
+            if b is None:
+                continue
+            prices = db.last_prices(m.value)
+            for sym, p in b.get_positions().items():
+                last = prices.get(sym)
+                rows.append((m.value, sym, p.qty, p.avg_price, last,
+                             p.qty * (last - p.avg_price) if last else None,
+                             getattr(b, "stops", {}).get(sym)))
+        cols = ["market", "symbol", "qty", "avg_price", "last", "unrealised", "stop"]
+        fname = "friday_positions.csv"
+    else:
+        print("Usage: python main.py export [trades|orders|sentiment|positions]")
+        return
+    import csv
+    with open(fname, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(cols)
+        for r in rows:
+            w.writerow([r[c] if not hasattr(r[c], "item") else r[c].item()
+                        for c in range(len(cols))])
+    print(f"Wrote {len(rows)} row(s) to {fname}")
+
+
 def cmd_orders(cfg, db, notifier, engine):
     """Show recent orders (buys, sells and rejections) from the order log."""
     rows = db.recent("orders", 25)
@@ -548,7 +605,16 @@ def cmd_dashboard(cfg, db, notifier, engine):
 
 
 def cmd_digest(cfg, db, notifier, engine):
-    print(build_digest(db, cfg, engine))
+    report = build_digest(db, cfg, engine)
+    if OPTIONS.get("digest_send"):
+        if notifier.channels:
+            notifier.send("warn", report, important=True)
+            print("Weekly digest sent through alert channels.")
+        else:
+            print("No alert channels configured — printed below instead.")
+            print(report)
+    else:
+        print(report)
 
 
 def cmd_autostart(action: str) -> int:
@@ -654,7 +720,7 @@ def cmd_voice_test(cfg, db, notifier, engine):
 
 
 def cmd_doctor(cfg, db, notifier, engine):
-    print(format_checks(run_checks(cfg, db)))
+    print(format_checks(run_checks(cfg, db, engine)))
 
 
 def cmd_kill(cfg, db, notifier, engine):
@@ -682,6 +748,34 @@ def cmd_resume(cfg, db, notifier, engine):
         return
     engine.resume()
     print("Risk halt cleared. Buys are allowed again.")
+
+
+def cmd_reset(cfg, db, notifier, engine):
+    """Clear paper positions: `reset <market>` or `reset all`.
+
+    Wipes the live paper bookkeeping (positions and stops) but keeps the trade
+    and order history so analytics still works. Use this to start a fresh paper
+    portfolio without deleting the database.
+    """
+    arg = OPTIONS.get("reset_target", "").strip().upper()
+    if arg in ("", "ALL"):
+        markets = list(Market)
+        scope = "all markets"
+    elif arg in ("IN", "US", "CRYPTO", "UK"):
+        markets = [Market(arg)]
+        scope = arg
+    else:
+        print("Usage: python main.py reset <IN|US|CRYPTO|UK|all>")
+        print("Clears open paper positions (trade history is kept).")
+        return
+    print(f"Resetting paper positions in {scope}...")
+    total = 0
+    for m in markets:
+        ok, msg = engine.clear_positions(m)
+        print(f"  {msg}" if ok else f"  {msg}")
+        if ok:
+            total += 1
+    print(f"Done. {total} market(s) reset. Trade history is preserved.")
 
 
 def cmd_status(cfg, db, notifier, engine):
@@ -742,19 +836,23 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("yfinance").setLevel(logging.CRITICAL)   # we handle missing Yahoo data ourselves; keep the log readable
     ap = argparse.ArgumentParser(prog="friday")
-    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "config", "trades", "markets", "scoreboard", "watchlist", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume", "orders", "sentiment", "logs", "agents"])
-    ap.add_argument("arg", nargs="?", help="for 'autostart': on | off | status")
+    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "config", "trades", "markets", "scoreboard", "watchlist", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume", "reset", "export", "orders", "sentiment", "logs", "agents"])
+    ap.add_argument("arg", nargs="?", help="for 'autostart': on | off | status | for 'reset': IN|US|CRYPTO|UK|all")
     ap.add_argument("--minimized", action="store_true", help="app: start minimised, listening in the background")
     ap.add_argument("--server", default="", help="app: connect to a FRIDAY server, e.g. http://100.x.y.z:8765")
     ap.add_argument("--days", type=int, default=30, help="analytics: trade-journal window in days (default 30)")
+    ap.add_argument("--send", action="store_true", help="digest: send the report through alert channels")
     a = ap.parse_args()
-    OPTIONS.update(minimized=a.minimized, server=a.server, days=a.days)
+    OPTIONS.update(minimized=a.minimized, server=a.server, days=a.days,
+                   reset_target=a.arg or "", export_kind=a.arg or "",
+                   digest_send=a.send)
     if a.cmd == "autostart":
         sys.exit(cmd_autostart(a.arg or "status"))
     cfg, db, notifier, engine = build()
     {"run": cmd_run, "demo": cmd_demo, "prices": cmd_prices, "news": cmd_news, "research": cmd_research, "signals": cmd_signals, "backtest": cmd_backtest, "positions": cmd_positions, "sweep": cmd_sweep, "telegram-setup": cmd_telegram_setup, "alert-test": cmd_alert_test, "report": cmd_report, "lab": cmd_lab, "sentiment-check": cmd_sentiment_check, "dashboard": cmd_dashboard, "digest": cmd_digest, "doctor": cmd_doctor, "serve": cmd_serve, "app": cmd_app, "voice-test": cmd_voice_test, "clap-calibrate": cmd_clap_calibrate, "status": cmd_status,
      "kill": cmd_kill, "unkill": cmd_unkill,
-     "resume": cmd_resume, "analytics": cmd_analytics,
+     "resume": cmd_resume, "reset": cmd_reset, "analytics": cmd_analytics,
+     "export": cmd_export,
      "orders": cmd_orders, "sentiment": cmd_sentiment, "logs": cmd_logs,
      "agents": cmd_agents,
      "holidays": cmd_holidays, "config": cmd_config, "trades": cmd_trades,

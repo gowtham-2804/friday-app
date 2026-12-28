@@ -916,3 +916,93 @@ def test_portfolio_text_no_prices(cfg, db, engine):
     assert "RELIANCE" in text
     assert "unrealised" not in text
 
+
+# -------------------------------------------------------------------------- reset / export / halt
+
+def test_engine_clear_positions(cfg, db, engine):
+    """clear_positions wipes live paper positions but keeps trade history."""
+    engine.submit(intent(qty=5, price=2900.0, stop=2800.0))
+    assert engine.open_position_count(Market.IN) == 1
+    ok, msg = engine.clear_positions(Market.IN)
+    assert ok is True
+    assert "1 position" in msg
+    assert engine.open_position_count(Market.IN) == 0
+
+
+def test_reset_command(cfg, db, engine, capsys):
+    """The reset command clears positions for a market."""
+    import main
+    engine.submit(intent(qty=5, price=2900.0, stop=2800.0))
+    main.OPTIONS["reset_target"] = "IN"
+    try:
+        main.cmd_reset(cfg, db, None, engine)
+    finally:
+        main.OPTIONS["reset_target"] = ""
+    out = capsys.readouterr().out
+    assert "Resetting paper positions in IN" in out
+    assert engine.open_position_count(Market.IN) == 0
+
+
+def test_reset_command_bad_target(cfg, db, engine, capsys):
+    """The reset command rejects an unknown market."""
+    import main
+    main.OPTIONS["reset_target"] = "XX"
+    try:
+        main.cmd_reset(cfg, db, None, engine)
+    finally:
+        main.OPTIONS["reset_target"] = ""
+    out = capsys.readouterr().out
+    assert "Usage" in out
+
+
+def test_export_trades(cfg, db, engine, tmp_path, monkeypatch):
+    """The export command writes a CSV of trades."""
+    import main
+    db.record_trade("IN", "RELIANCE", 5, 2900, 2950, 250.0, "take profit")
+    monkeypatch.chdir(tmp_path)
+    main.OPTIONS["export_kind"] = "trades"
+    try:
+        main.cmd_export(cfg, db, None, engine)
+    finally:
+        main.OPTIONS["export_kind"] = ""
+    data = (tmp_path / "friday_trades.csv").read_text()
+    assert "id,ts,market,symbol,qty,entry,exit,pnl,reason" in data
+    assert "RELIANCE" in data
+
+
+def test_export_positions(cfg, db, engine, tmp_path, monkeypatch):
+    """The export command writes a CSV of open positions."""
+    import main
+    engine.submit(intent(qty=5, price=2900.0, stop=2800.0))
+    db.record_prices("IN", {"RELIANCE": 2950.0})
+    monkeypatch.chdir(tmp_path)
+    main.OPTIONS["export_kind"] = "positions"
+    try:
+        main.cmd_export(cfg, db, None, engine)
+    finally:
+        main.OPTIONS["export_kind"] = ""
+    data = (tmp_path / "friday_positions.csv").read_text()
+    assert "market,symbol,qty,avg_price,last,unrealised,stop" in data
+    assert "RELIANCE" in data
+
+
+def test_daily_loss_halt(cfg, db, engine):
+    """A big unrealised loss triggers the per-market daily-loss halt."""
+    engine.submit(intent(qty=5, price=2900.0, stop=2800.0))
+    db.record_prices("IN", {"RELIANCE": 2000.0})  # -4500 unrealised, limit is 3000
+    d = engine.submit(intent(sym="TCS", qty=5, price=4000.0, stop=3900.0))
+    assert d.approved is False
+    assert "daily loss limit" in d.reason
+    assert engine.halted is True
+    engine.resume()
+    assert engine.halted is False
+
+
+def test_doctor_with_engine(cfg, db, engine):
+    """Doctor reports core-alive and the safety switches when given an engine."""
+    from friday.doctor import run_checks
+    names = [c[0] for c in run_checks(cfg, db, engine)]
+    assert "core alive" in names
+    assert "kill switch" in names
+    assert "risk halt" in names
+

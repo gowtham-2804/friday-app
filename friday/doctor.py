@@ -5,10 +5,11 @@ from __future__ import annotations
 from .config import Config
 from .db import DB
 from .holidays import holidays_for
+from .heartbeat import is_alive
 from .models import Market
 
 
-def run_checks(cfg: Config, db: DB) -> list[tuple[str, bool, str]]:
+def run_checks(cfg: Config, db: DB, engine=None) -> list[tuple[str, bool, str]]:
     checks: list[tuple[str, bool, str]] = []
 
     def add(name, ok, detail=""):
@@ -49,6 +50,20 @@ def run_checks(cfg: Config, db: DB) -> list[tuple[str, bool, str]]:
         add("database readable", True, f"{len(trades)} trades, {len(orders)} recent order rows")
     except Exception as e:
         add("database readable", False, str(e))
+    # Runtime state: core liveness and the safety switches.
+    if engine is not None:
+        if is_alive(db):
+            add("core alive", True, "heartbeat recent")
+        else:
+            add("core alive", True, "not running (start with: python main.py run)")
+        if engine.kill_switch:
+            add("kill switch", True, "ON (no new buys until `python main.py unkill`)")
+        else:
+            add("kill switch", True, "off")
+        if engine.halted:
+            add("risk halt", True, "active (clear with: python main.py resume)")
+        else:
+            add("risk halt", True, "clear")
     return checks
 
 

@@ -215,3 +215,24 @@ class Engine:
         if broker is None:
             return 0
         return len(broker.get_positions())
+
+    def clear_positions(self, market: Market) -> tuple[bool, str]:
+        """Clear every open position for a market (paper reset).
+
+        Returns (ok, message). Trade history is preserved; only the live paper
+        bookkeeping is wiped.
+        """
+        broker = self.brokers.get(market)
+        if broker is None:
+            return False, f"no broker for market {market.value}"
+        clear = getattr(broker, "clear", None)
+        if clear is None:
+            return False, (f"{market.value} broker does not support reset "
+                           f"(clear positions manually in the broker dashboard)")
+        try:
+            n = clear()
+        except Exception as e:
+            return False, f"reset failed for {market.value}: {type(e).__name__}: {e}"
+        self.notifier.send("warn", f"FRIDAY paper positions cleared for {market.value} "
+                                   f"({n} position(s) closed out). Trade history kept.")
+        return True, f"{market.value}: cleared {n} position(s)"
