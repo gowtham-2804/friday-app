@@ -290,7 +290,7 @@ def _news_pulse_job(cfg, db, notifier, market: Market):
         headlines = []
         for sym in WATCHLIST.get(market, [])[:3]:
             try:
-                headlines += yf_news(yf_symbol(market, sym), count=2, region=market.value)
+                headlines += yf_news(yf_symbol(market, sym), count=2, region=_REGION.get(market.value, "US"))
             except Exception:
                 continue
         if not headlines:

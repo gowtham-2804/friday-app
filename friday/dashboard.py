@@ -224,11 +224,20 @@ function render(){
       + '<span class="cnt">' + r[1] + " of " + (exp.target || 30) + "</span></div>";
   }).join("");
 
-  // Agents
+  // Agents (rows arrive grouped by market: India, US, UK, Crypto, shared)
   const agents = ui.agents || [];
-  $("agentsBody").innerHTML = agents.length ? agents.map(a =>
-    "<tr><td>" + esc(a.name) + '</td><td class="' + (a.ok ? "up" : "down") + '">' + esc(a.status) + "</td><td>"
-    + esc(a.runs) + "</td><td>" + esc(a.last_run) + "</td><td>" + esc(a.detail) + "</td></tr>").join("")
+  let agentsHtml = "", lastGroup = "";
+  for (const a of agents) {
+    if (a.group && a.group !== lastGroup) {
+      lastGroup = a.group;
+      agentsHtml += '<tr><td colspan="5" style="font-weight:700;color:#38bdf0;padding-top:10px">'
+        + esc(a.group) + "</td></tr>";
+    }
+    agentsHtml += "<tr><td>" + esc(a.name) + '</td><td class="' + (a.ok ? "up" : "down") + '">'
+      + esc(a.status) + "</td><td>" + esc(a.runs) + "</td><td>" + esc(a.last_run)
+      + "</td><td>" + esc(a.detail) + "</td></tr>";
+  }
+  $("agentsBody").innerHTML = agents.length ? agentsHtml
     : emptyRow(5, "No agent runs recorded yet.");
 
   // Positions and stop-losses (same columns as the app window)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .viewmodel import agents_rows
+
 
 def voice_phrases() -> dict[str, str]:
     """Wake phrase -> the command it runs. Typed commands always work too."""
@@ -51,12 +53,16 @@ class Assistant:
             snap = self._safe_snapshot()
             if snap is None:
                 return "The trading core is not reachable right now."
-            agents = []
-            for name, val in (snap.get("agents") or {}).items():
-                if isinstance(val, dict):
-                    agents.append(f"  {name}: {'ok' if val.get('ok') else 'errors'} "
-                                  f"({val.get('runs', 0)} runs)")
-            return "Agents:\n" + "\n".join(agents) if agents else "No agent run records yet."
+            rows = agents_rows(snap.get("agents") or {})
+            if not rows:
+                return "No agent run records yet."
+            lines, last_group = [], ""
+            for r in rows:  # grouped by market: India, US, UK, Crypto, shared
+                if r["group"] != last_group:
+                    last_group = r["group"]
+                    lines.append(f"{last_group}:")
+                lines.append(f"  {r['name']}: {r['status']} ({r['runs']} runs)")
+            return "Agents:\n" + "\n".join(lines)
 
         if "progress" in low:
             snap = self._safe_snapshot()

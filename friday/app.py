@@ -481,7 +481,12 @@ class FridayApp:
     def _refresh_agents(self, ui: dict) -> None:
         tree = self.agents_tree
         tree.delete(*tree.get_children())
-        for a in ui.get("agents", []):
+        last_group = ""
+        for a in ui.get("agents", []):  # rows arrive grouped by market (IN, US, UK, CRYPTO, shared)
+            group = a.get("group", "")
+            if group and group != last_group:
+                last_group = group
+                tree.insert("", tk.END, values=(group.upper(), "", "", "", ""), tags=("dim",))
             tree.insert("", tk.END,
                         values=(a.get("name", ""), a.get("status", ""), a.get("runs", "-"),
                                 a.get("last_run", "-"), a.get("detail", "")),
