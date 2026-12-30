@@ -61,11 +61,6 @@ class Config:
     uk_max_open_trades: int = 5
     uk_max_daily_loss: float = 30.0
 
-    # brokers
-    use_alpaca: bool = False
-    alpaca_key: str = ""
-    alpaca_secret: str = ""
-
     # AI research (optional; offline scorer is the default)
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
@@ -86,12 +81,6 @@ class Config:
     fund_max_pe: float = 40.0
     fund_min_roe: float = 0.05
     fund_max_debt_equity: float = 2.0
-
-    # optional providers (blank/off = built-in path; each degrades gracefully)
-    finbert_enabled: bool = False
-    finbert_model: str = "ProsusAI/finbert"
-    eodhd_api_key: str = ""
-    finnhub_api_key: str = ""
 
     # round-trip costs (fraction of position value per buy+sell)
     cost_in_pct: float = 0.0025
@@ -163,9 +152,6 @@ def load_config(path: str = ".env") -> Config:
         uk_max_position_value=_f(g("UK_MAX_POSITION_VALUE"), 400.0),
         uk_max_open_trades=_i(g("UK_MAX_OPEN_TRADES"), 5),
         uk_max_daily_loss=_f(g("UK_MAX_DAILY_LOSS"), 30.0),
-        use_alpaca=_b(g("USE_ALPACA")),
-        alpaca_key=g("ALPACA_KEY"),
-        alpaca_secret=g("ALPACA_SECRET"),
         gemini_api_key=g("GEMINI_API_KEY"),
         gemini_model=g("GEMINI_MODEL", "gemini-2.5-flash"),
         anthropic_api_key=g("ANTHROPIC_API_KEY"),
@@ -181,10 +167,6 @@ def load_config(path: str = ".env") -> Config:
         fund_max_pe=_f(g("FUND_MAX_PE"), 40.0),
         fund_min_roe=_f(g("FUND_MIN_ROE"), 0.05),
         fund_max_debt_equity=_f(g("FUND_MAX_DEBT_EQUITY"), 2.0),
-        finbert_enabled=_b(g("FINBERT_ENABLED")),
-        finbert_model=g("FINBERT_MODEL", "ProsusAI/finbert"),
-        eodhd_api_key=g("EODHD_API_KEY"),
-        finnhub_api_key=g("FINNHUB_API_KEY"),
         cost_in_pct=_f(g("COST_IN_PCT"), 0.0025),
         cost_us_pct=_f(g("COST_US_PCT"), 0.001),
         cost_crypto_pct=_f(g("COST_CRYPTO_PCT"), 0.002),

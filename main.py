@@ -5,7 +5,6 @@ import time as time_module
 import logging
 import sys
 
-from friday.brokers.alpaca import AlpacaPaperBroker
 from friday.brokers.paper import PaperBroker
 from friday.config import load_config
 from friday.db import DB, today_utc
@@ -59,8 +58,6 @@ def build():
                Market.US: PaperBroker("us-sim", db, "America/New_York", market=Market.US),
                Market.CRYPTO: PaperBroker("crypto-sim", db, "UTC", market=Market.CRYPTO),
                Market.UK: PaperBroker("uk-sim", db, "Europe/London", market=Market.UK)}
-    if cfg.use_alpaca and cfg.alpaca_key:
-        brokers[Market.US] = AlpacaPaperBroker(cfg.alpaca_key, cfg.alpaca_secret)
     return cfg, db, notifier, Engine(cfg, db, brokers, notifier)
 
 

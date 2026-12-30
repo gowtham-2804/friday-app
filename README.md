@@ -32,20 +32,17 @@ stock jobs respect their sessions.
 - `friday/engine.py`: hard-coded risk rules (no AI): mandatory stop-loss, position size,
   max open trades, per-market and global daily loss limits, kill switch, risk halt,
   and stop-loss monitoring that force-closes positions when the market hits the stop.
-- `friday/brokers/`: common interface; `paper.py` simulator (positions and stops persist
-  in the database), `alpaca.py` paper API for US stocks. India, UK and crypto use the simulator.
+- `friday/brokers/`: common interface; `paper.py` simulator for all markets (positions
+  and stops persist in the database).
 - `friday/core.py` + `friday/scheduler.py`: the always-on job scheduler — 72 agents in
   total: 17 per market (data, news, research, signals, summary, heartbeat, stop-monitor,
   price-check, trend-scan, sentiment-check, pnl-report, position-audit, news-pulse,
   risk-scan, scoreboard, gap-report, research-digest) plus shared core/heartbeat/risk/
   weekly-digest agents. Stock jobs run in their sessions (IST / New York / London)
   and skip market holidays; crypto jobs run 24/7. Agent crashes raise a critical alert, not a crash.
-- `friday/agents/`: data (prices + stop checks; optional EODHD fallback prices when Yahoo
-  has a gap), news (Yahoo, plus optional Finnhub US headlines merged in), research scoring
-  (offline VADER by default, optional Gemini/Anthropic, optional FinBERT via
-  `pip install -r requirements-ai.txt`, blended with Yahoo analyst ratings — the Finnhub
-  consensus fills gaps for US tickers), signals (sentiment + trend, fundamental quality
-  gate on PE/ROE/leverage).
+- `friday/agents/`: data (prices + stop checks), news, research scoring (offline VADER by
+  default, optional Gemini/Anthropic, blended with Yahoo analyst ratings), signals
+  (sentiment + trend, fundamental quality gate on PE/ROE/leverage).
 - `friday/analytics.py`: portfolio analytics and trade journal — valuation across markets,
   win rate / expectancy of closed trades, FRIDAY vs buy-and-hold benchmark, and a per-market
   risk summary. Read-only: it never trades. Run with `python main.py analytics`.
@@ -66,7 +63,7 @@ friday/
   engine.py             risk rules -> broker -> db -> alert; kill switch, risk halt
   core.py + scheduler.py always-on job scheduler (72 agents), market-hours logic
   holidays.py           deterministic IN/US/UK calendars (weekends + holidays)
-  brokers/              base interface, paper simulator, Alpaca paper (US)
+  brokers/              base interface, paper simulator (all markets)
   agents/               data, news, research, signal agents
   analytics.py          portfolio + trade journal + risk summary (read-only)
   report.py             trade report builder
@@ -86,7 +83,7 @@ friday/
   power.py              keep-PC-awake (Windows)
   autostart.py          Windows Run-key autostart
   appstate.py           app window state (last active, briefing timestamps)
-tests/test_friday.py    145 offline tests (engine, brokers, scheduler, analytics, CLI, providers)
+tests/test_friday.py    137 offline tests (engine, brokers, scheduler, analytics, CLI)
 ```
 
 ## Keyless commands
@@ -94,9 +91,9 @@ tests/test_friday.py    145 offline tests (engine, brokers, scheduler, analytics
     python main.py config | trades | markets | scoreboard | watchlist | analytics | report
     python main.py orders | sentiment | logs | agents | status | kill | unkill | resume | doctor
     python main.py reset | export | digest
-No API keys needed. `research` uses an offline scorer (optional GEMINI_API_KEY / ANTHROPIC_API_KEY for AI scoring).
-Optional providers (EODHD_API_KEY fallback prices, FINNHUB_API_KEY US news/analysts, FINBERT_ENABLED
-FinBERT sentiment) degrade to the built-in paths when unset or unavailable; `doctor` reports their status.
+No API keys needed for prices, news, research or trading — everything runs on free Yahoo data,
+the offline scorer and the built-in paper simulator (optional GEMINI_API_KEY / ANTHROPIC_API_KEY
+only if you want AI scoring in `research`).
 `holidays` shows each market's next closures (holidays + weekends); `markets` shows live status and
 when each market next opens; `config` shows the effective limits/costs/FX from .env; `trades` lists
 recent closed trades with P&L; `orders` lists the order log (filled + rejected); `sentiment` lists
