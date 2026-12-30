@@ -41,7 +41,8 @@ stock jobs respect their sessions.
   weekly-digest agents. Stock jobs run in their sessions (IST / New York / London)
   and skip market holidays; crypto jobs run 24/7. Agent crashes raise a critical alert, not a crash.
 - `friday/agents/`: data (prices + stop checks), news, research scoring (offline VADER by
-  default, optional Gemini/Anthropic), signals (sentiment + trend).
+  default, optional Gemini/Anthropic, blended with Yahoo analyst ratings), signals
+  (sentiment + trend, fundamental quality gate on PE/ROE/leverage).
 - `friday/analytics.py`: portfolio analytics and trade journal — valuation across markets,
   win rate / expectancy of closed trades, FRIDAY vs buy-and-hold benchmark, and a per-market
   risk summary. Read-only: it never trades. Run with `python main.py analytics`.

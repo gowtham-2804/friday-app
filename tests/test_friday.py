@@ -1655,6 +1655,7 @@ def test_research_records_sentiment_from_stored_news(cfg, db, monkeypatch):
     fetched = []
     monkeypatch.setattr(ra, "yf_news",
                         lambda *a, **k: fetched.append(a[0] if a else None) or [])
+    monkeypatch.setattr(ra, "get_fundamentals", lambda db, ticker: {})
     db.set_state_json("news:IN:RELIANCE", [
         {"title": "Record profit surge as company beats earnings estimates strongly",
          "publisher": "Reuters"},
@@ -1856,3 +1857,80 @@ def test_buy_limit_is_per_position_not_cumulative(engine):
     # Adding to one symbol beyond its OWN cap is still rejected.
     d3 = engine.submit(intent(sym="RELIANCE", qty=10, price=2900.0, stop=2800.0))
     assert not d3.approved and "position size above limit" in d3.reason
+
+
+def test_fundamentals_normalize_analyst_and_quality(cfg):
+    from friday.agents.fundamentals import analyst_score, normalize_info, quality_reasons
+    info = normalize_info({"trailingPE": 55.0, "returnOnEquity": -0.02,
+                           "debtToEquity": 320.0, "dividendYield": 0.01,
+                           "recommendationMean": 1.5, "numberOfAnalystOpinions": 12,
+                           "targetMeanPrice": 3200.0})
+    assert info["pe"] == 55.0 and info["roe"] == -0.02
+    assert info["debt_to_equity"] == 3.2  # Yahoo reports percent
+    assert analyst_score(info) == 0.75
+    fails = quality_reasons(info, cfg)
+    assert any("PE 55.0 > 40" in f for f in fails)
+    assert any("ROE" in f for f in fails)
+    assert any("D/E 3.20 > 2" in f for f in fails)
+    # No data -> no failures, no analyst score (never blocks by itself).
+    empty = normalize_info({})
+    assert analyst_score(empty) is None
+    assert quality_reasons(empty, cfg) == []
+    # Too few analysts -> consensus ignored.
+    thin = dict(info, recommendation=1.0, n_analysts=2)
+    assert analyst_score(thin) is None
+    assert analyst_score(dict(info, recommendation=5.0)) == -1.0
+
+
+def test_research_blends_analyst_score(cfg, db, monkeypatch):
+    """Recorded sentiment = (1-w)*headlines + w*analysts (w=ANALYST_WEIGHT),
+    with the analyst + fundamentals detail in the stored reason."""
+    import friday.agents.research_agent as ra
+    heads = [
+        {"title": "Record profit surge as company beats earnings estimates strongly",
+         "publisher": "Reuters"},
+        {"title": "Shares rally after brokerages upgrade target on excellent growth outlook",
+         "publisher": "Moneycontrol"},
+        {"title": "Investors cheer exceptional results and robust demand outlook",
+         "publisher": "ET"},
+    ]
+    db.set_state_json("news:IN:RELIANCE", heads)
+    info = {"pe": 22.0, "roe": 0.18, "debt_to_equity": 0.8, "dividend_yield": 0.01,
+            "recommendation": 1.0, "n_analysts": 12, "target_mean": 3200.0}
+    monkeypatch.setattr(ra, "get_fundamentals", lambda db_, ticker: info)
+    monkeypatch.setattr(ra, "yf_news", lambda *a, **k: [])
+    agent = ra.ResearchAgent(cfg, db, StubNotifier(db))
+    res = agent.run(Market.IN)
+    hs, _ = ra._offline_score(heads)
+    expected = (1 - cfg.analyst_weight) * hs + cfg.analyst_weight * 1.0
+    rows = db._query("SELECT score, reason FROM sentiment WHERE market='IN' AND symbol='RELIANCE'")
+    assert rows and float(rows[0]["score"]) == pytest.approx(expected)
+    assert "analyst +1.00 (n=12)" in rows[0]["reason"]
+    assert "PE 22.0" in rows[0]["reason"]
+    assert res["RELIANCE"]["analyst_score"] == 1.0
+
+
+def test_signal_agent_fundamental_gate_blocks_overvalued(cfg, db, engine, monkeypatch):
+    """With gate on, a PE above FUND_MAX_PE holds the buy even when
+    sentiment + uptrend pass; with no cached fundamentals it passes."""
+    import friday.agents.signal_agent as sa
+    db.record_prices("IN", {"RELIANCE": 174.5})
+    db.record_sentiment("IN", "RELIANCE", 0.6, "bullish", "test", 4)
+    bars = pd.DataFrame({"Close": [100.0 + i * 0.5 for i in range(150)]})
+    monkeypatch.setattr(sa, "yf_bars", lambda ticker, period="1y": bars)
+    db.set_state_json("fundamentals:RELIANCE.NS", {
+        "info": {"pe": 55.0, "roe": 0.20, "debt_to_equity": 0.5,
+                 "dividend_yield": 0.0, "recommendation": 1.5,
+                 "n_analysts": 10, "target_mean": 200.0},
+        "ts": "2026-12-30T00:00:00+00:00"})
+    d = sa.SignalAgent(cfg, db, engine)._decide(Market.IN, "RELIANCE")
+    assert d["action"] == "hold" and not d["executed"]
+    assert "fundamental quality filter" in d["reason"] and "PE 55.0 > 40" in d["reason"]
+    assert engine.brokers[Market.IN].get_positions() == {}
+
+
+def test_config_fundamentals_defaults():
+    c = Config(paper_trading=True)
+    assert c.analyst_weight == 0.3 and c.analyst_min_opinions == 3
+    assert c.fundamentals_gate is True
+    assert c.fund_max_pe == 40.0 and c.fund_min_roe == 0.05 and c.fund_max_debt_equity == 2.0

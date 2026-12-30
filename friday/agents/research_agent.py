@@ -16,6 +16,8 @@ from ..models import Market
 from ..notify import Notifier
 from ..watchlist import all_watch
 from .news import _REGION, yf_news
+from .fundamentals import analyst_score, get_fundamentals
+from .fundamentals import summary as fund_summary
 
 try:
     from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
@@ -123,9 +125,13 @@ class ResearchAgent:
                          if h.get("age_min") is None or h["age_min"] <= max_age]
                 if not fresh:
                     fresh = stored
+            # Refresh the cached fundamentals snapshot (24h TTL) regardless
+            # of the headline outcome: the signal quality gate reads it.
+            info = get_fundamentals(self.db, _ticker(market, sym))
             if not fresh:
                 results[sym] = {"label": "neutral", "score": 0.0,
-                                "reason": "no fresh headlines", "n_headlines": 0}
+                                "reason": "no fresh headlines", "n_headlines": 0,
+                                "fundamentals": info}
                 continue
             if self.llm_fn:
                 scored = self.llm_fn(sym, fresh)
@@ -143,9 +149,23 @@ class ResearchAgent:
                 results[sym] = {"label": "neutral", "score": score,
                                 "reason": f"too few headlines ({n})", "n_headlines": n}
                 continue
+            # Blend the Yahoo analyst consensus into the headline score:
+            # final = (1-w) * headlines + w * analyst, w=ANALYST_WEIGHT.
+            a_score = analyst_score(info, self.cfg.analyst_min_opinions)
+            extra = ""
+            if a_score is not None:
+                w = min(1.0, max(0.0, self.cfg.analyst_weight))
+                score = (1 - w) * score + w * a_score
+                extra = f" | analyst {a_score:+.2f} (n={info.get('n_analysts')})"
+            fund = fund_summary(info)
+            if fund:
+                extra += f" | {fund}"
+            if extra:
+                reason = f"{reason}{extra}"[:200]
             self.db.record_sentiment(market.value, sym, score, _label(score), reason, n)
             results[sym] = {"label": _label(score), "score": score, "reason": reason,
-                            "n_headlines": n}
+                            "n_headlines": n, "analyst_score": a_score,
+                            "fundamentals": info}
         return results
 
 
