@@ -27,6 +27,7 @@ class LocalSource:
         self.db = db
         self.engine = engine
         self.live = live
+        self._exp_cache: tuple[float, dict] | None = None  # sentiment experiment, 60s TTL
 
     def snapshot(self) -> dict:
         from .telegram import portfolio_text
@@ -43,7 +44,7 @@ class LocalSource:
                 for sym, p in b.get_positions().items()}
             for sym, px in self.db.last_prices(m.value).items():
                 last_prices[f"{m.value}:{sym}"] = px
-        return {
+        base = {
             "alive": self.live,
             "kill_switch": self.engine.kill_switch,
             "halted": self.engine.halted,
@@ -54,10 +55,35 @@ class LocalSource:
                            "SELECT key FROM state WHERE key LIKE 'agent:%'")
                        if row["key"].startswith("agent:")},
             "portfolio": portfolio_text(self.engine),
-            "orders": self.db.recent("orders", 10),
-            "trades": self.db.recent("trades", 10),
-            "alerts": [e for e in self.db.recent("events", 10) if e[2] in ("warn", "critical")],
+            "orders": self.db.recent("orders", 20),
+            "trades": self.db.recent("trades", 20),
+            "alerts": [e for e in self.db.recent("events", 30) if e[2] in ("warn", "critical")],
+            "paper": bool(getattr(self.cfg, "paper_trading", True)),
+            "watching": "this PC",
         }
+        # Pre-formatted UI dict shared by the app window and the browser
+        # dashboard (tabs, market cards, sentiment bars, scoreboard). The
+        # sentiment experiment joins every sentiment row with price history,
+        # so it is cached for 60s; everything else is fresh on each poll.
+        # A UI failure must never break the legacy snapshot keys above.
+        try:
+            import time
+
+            from .viewmodel import build_ui, sentiment_experiment, ui_from_snapshot
+
+            now = time.monotonic()
+            if self._exp_cache is None or now - self._exp_cache[0] > 60:
+                self._exp_cache = (now, sentiment_experiment(self.db))
+            base["ui"] = build_ui(self.cfg, self.db, self.engine, base,
+                                  experiment=self._exp_cache[1])
+        except Exception:
+            try:
+                from .viewmodel import ui_from_snapshot
+
+                base["ui"] = ui_from_snapshot(base)
+            except Exception:
+                pass
+        return base
 
     def command(self, text: str) -> str:
         return self._handle_command(text)
@@ -194,10 +220,23 @@ def make_server(cfg: Config, db: DB, engine, host: str, port: int, token: str = 
             self.wfile.write(body)
 
         def do_GET(self):
+            path = self.path.split("?")[0]
+            if path in ("/", "/index.html", "/dashboard"):
+                # The browser dashboard page itself holds no data (it fetches
+                # /snapshot, which stays token-protected below), so it can be
+                # served openly; the page asks for the token if one is set.
+                from .dashboard import render_page
+
+                body = render_page(None, live=True).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if not self._auth_ok():
                 self._json({"error": "unauthorized"}, 401)
                 return
-            path = self.path.split("?")[0]
             if path == "/snapshot":
                 self._json(source.snapshot())
             elif path == "/briefing":
