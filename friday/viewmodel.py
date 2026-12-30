@@ -87,9 +87,20 @@ def above_stop_pct(last, stop):
 
 
 def fmt_ts(ts) -> str:
-    """'2026-10-23T10:34:00+00:00' -> '23 Oct 10:34'."""
+    """'2026-10-23T10:34:00+00:00' -> '23 Oct 16:04' in LOCAL time.
+
+    Stored timestamps are UTC; slicing them raw made the app show UTC
+    (e.g. an Indian user saw 13:49 for 19:19 IST and wondered why the
+    India agents said "market closed"). Convert to local time first.
+    """
     s = str(ts or "")
-    return s[5:16].replace("T", " ") if len(s) >= 16 else (s or "-")
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return s[5:16].replace("T", " ") if len(s) >= 16 else (s or "-")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone().strftime("%d %b %H:%M")
 
 
 def human_gap(seconds: float) -> str:

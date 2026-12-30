@@ -1683,10 +1683,62 @@ def test_signal_agent_buys_on_fresh_bullish_sentiment_and_uptrend(cfg, db, engin
     assert 0 < broker.stops.get("RELIANCE", 0) < pos.avg_price
 
 
-def test_research_and_signals_jobs_run_intraday(cfg, db, engine):
-    """Research/signals must re-check intraday (was 86400s = once daily, so
-    a fresh install effectively never lined up fresh sentiment + signal)."""
-    from friday.core import _research_job, _signals_job
+def test_agents_scan_fast_intervals(cfg, db, engine):
+    """Agents must scan intraday, not daily: data/stop/price jobs every
+    30-60s, news/research/trend/pulse/audit every 5 min, signals every
+    10 min (was 300s-86400s, so a fresh install effectively never lined
+    up fresh prices + sentiment + signal on the same day)."""
+    from friday.core import (_data_job, _news_job, _news_pulse_job, _price_check_job,
+                             _research_job, _signals_job, _stop_monitor_job,
+                             _trend_scan_job)
     n = StubNotifier(db)
-    assert _research_job(cfg, db, n, Market.IN).interval_s == 1800.0
-    assert _signals_job(cfg, db, n, engine, Market.IN).interval_s == 3600.0
+    assert _data_job(cfg, db, n, engine, Market.IN).interval_s == 60.0
+    assert _stop_monitor_job(cfg, db, n, engine, Market.IN).interval_s == 30.0
+    assert _price_check_job(cfg, db, n, Market.IN).interval_s == 60.0
+    assert _news_job(cfg, db, n, Market.IN).interval_s == 300.0
+    assert _research_job(cfg, db, n, Market.IN).interval_s == 300.0
+    assert _trend_scan_job(cfg, db, n, engine, Market.IN).interval_s == 300.0
+    assert _news_pulse_job(cfg, db, n, Market.IN).interval_s == 300.0
+    assert _signals_job(cfg, db, n, engine, Market.IN).interval_s == 600.0
+
+
+def test_yf_news_sets_locale_region_per_market(monkeypatch):
+    """get_news must run under the symbol's Yahoo locale: the default
+    en-US/US locale returns no news for .L/.NS tickers, which starved
+    UK/IN research (0 headlines stored)."""
+    from types import SimpleNamespace
+
+    import friday.agents.news as news_mod
+    captured = {}
+
+    class FakeTicker:
+        def __init__(self, sym):
+            pass
+
+        def get_news(self, count=10):
+            captured["region"] = fake_config.locale.region
+            captured["lang"] = fake_config.locale.lang
+            return [{"id": "1", "content": {"title": "UK stocks rally",
+                                            "provider": {"displayName": "Reuters"},
+                                            "pubDate": "2026-12-30T12:00:00Z"}}]
+
+    fake_config = SimpleNamespace(locale=SimpleNamespace(region="US", lang="en-US"))
+    monkeypatch.setattr(news_mod.yf, "config", fake_config)
+    monkeypatch.setattr(news_mod.yf, "Ticker", FakeTicker)
+    out = news_mod.yf_news("VOD.L", count=5, region="GB")
+    assert captured == {"region": "GB", "lang": "en-GB"}
+    assert out[0]["title"] == "UK stocks rally"
+
+
+def test_fmt_ts_uses_local_time():
+    """Agent/alert timestamps must render in local time, not raw UTC
+    (an IST user otherwise sees 13:49 for 19:19 and bogus 'closed')."""
+    from datetime import datetime, timezone
+
+    from friday.viewmodel import fmt_ts
+    dt = datetime(2026, 12, 30, 13, 49, tzinfo=timezone.utc)
+    expected = dt.astimezone().strftime("%d %b %H:%M")
+    assert fmt_ts(dt.isoformat()) == expected
+    assert fmt_ts("2026-12-30T13:49:00Z") == expected
+    assert fmt_ts("") == "-"
+    assert fmt_ts("garbage") == "garbage"
