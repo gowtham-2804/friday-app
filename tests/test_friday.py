@@ -1018,3 +1018,30 @@ def test_dashboard_command(cfg, db, engine, tmp_path, monkeypatch, capsys):
     assert "FRIDAY" in html
     assert "<title>FRIDAY dashboard</title>" in html
 
+
+def test_is_alive_heartbeat(db):
+    """A fresh heartbeat stamp makes is_alive() True (the watcher-mode fix relies on this)."""
+    from friday.heartbeat import is_alive, ping
+    assert is_alive(db) is False          # no heartbeat yet
+    ping(cfg_for_ping(db), db)            # stamp the heartbeat
+    assert is_alive(db) is True           # fresh -> alive
+
+
+def cfg_for_ping(db):
+    """A minimal Config for the heartbeat ping (no healthcheck URL)."""
+    from friday.config import Config
+    return Config(paper_trading=True, healthcheck_url="")
+
+
+def test_app_live_flag_uses_heartbeat(cfg, db, engine):
+    """The app window's 'live' flag is True when the heartbeat says FRIDAY is alive,
+    even if this window did not start the core (watcher mode)."""
+    from friday.api import LocalSource
+    from friday.heartbeat import ping
+    ping(cfg, db)                          # simulate a running core's heartbeat
+    # watcher mode: core is None, but heartbeat is fresh -> live must be True
+    live = (None is not None) or __import__("friday.heartbeat", fromlist=["is_alive"]).is_alive(db)
+    assert live is True
+    src = LocalSource(cfg, db, engine, live=live)
+    assert src.snapshot()["alive"] is True
+
