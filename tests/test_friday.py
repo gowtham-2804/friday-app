@@ -384,6 +384,104 @@ def test_dashboard_write(cfg, db, engine, monkeypatch, tmp_path):
     assert "RELIANCE" in html and "FRIDAY" in html
 
 
+def test_ui_from_snapshot_photo_math():
+    """The desk-photo numbers: above-stop=(price-stop)/price, money signed
+    with the market currency (TCS +4.03% / +₹504.00, NVDA 2.83% / -$0.80)."""
+    from friday.viewmodel import ui_from_snapshot
+
+    snap = {
+        "alive": True, "kill_switch": True, "halted": False,
+        "watching": "this PC", "paper": True,
+        "positions": {
+            "IN": {"TCS": {"qty": 21, "avg_price": 2233.0, "stop": 2166.01}},
+            "US": {"NVDA": {"qty": 2, "avg_price": 230.86, "stop": 223.93}},
+        },
+        "last_prices": {"IN:TCS": 2257.0, "US:NVDA": 230.46},
+        "agents": {}, "orders": [], "trades": [], "alerts": [],
+    }
+    ui = ui_from_snapshot(snap)
+    rows = {r["symbol"]: r for r in ui["positions"]}
+    assert rows["TCS"]["above_stop_fmt"] == "4.03%"
+    assert rows["TCS"]["unrealized_fmt"] == "+₹504.00"
+    assert rows["TCS"]["up"] is True and rows["TCS"]["protected"] is True
+    assert rows["NVDA"]["above_stop_fmt"] == "2.83%"
+    assert rows["NVDA"]["unrealized_fmt"] == "-$0.80"
+    assert rows["NVDA"]["up"] is False
+    assert "2 open position(s), 2 protected by a stop-loss" in ui["summary"]
+    assert "KILL SWITCH ON" in ui["summary"]
+
+
+def test_local_source_snapshot_has_ui(cfg, db, engine):
+    """LocalSource.snapshot carries the shared ui dict (JSON-safe for HTTP)."""
+    import json
+
+    from friday.api import LocalSource
+
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    db.record_prices("IN", {"RELIANCE": 105.0})
+    db.set_state_json("agent:IN-data", {"ok": True, "runs": 3,
+                                        "last_run": "2026-10-23T10:00:00+00:00", "detail": "ok"})
+    snap = LocalSource(cfg, db, engine, live=True).snapshot()
+    assert snap["watching"] == "this PC"
+    assert snap["paper"] is True
+    json.dumps(snap)  # must survive the wire to RemoteSource / the browser
+    ui = snap["ui"]
+    row = [r for r in ui["positions"] if r["symbol"] == "RELIANCE"][0]
+    assert row["above_stop_fmt"] == "9.52%"       # (105-95)/105
+    assert row["unrealized_fmt"] == "+₹25.00"     # 5 * (105-100)
+    assert ui["agents"][0]["name"] == "IN-data"
+    assert ui["agents_healthy"] == 1 and ui["agents_total"] == 1
+    assert ui["sentiment_experiment"]["target"] == 30
+    assert "sentiment_experiment" in ui
+    in_card = [m for m in ui["markets"] if m["code"] == "IN"][0]
+    assert in_card["label"] == "India (NSE)"
+    assert in_card["n_positions"] == 1 and in_card["n_protected"] == 1
+    assert ui["counts"]["trades"] == 0
+    assert any(s["market"] == "IN" for s in ui["scoreboard"])
+
+
+def test_dashboard_new_tabs_and_live_page(cfg, db, engine, monkeypatch, tmp_path):
+    """Browser dashboard: desk tabs + positions table, and the live flavour."""
+    from friday.dashboard import render_page, write
+
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    db.record_prices("IN", {"RELIANCE": 105.0})
+    monkeypatch.chdir(tmp_path)
+    write(cfg, db, engine)
+    html = (tmp_path / "dashboard.html").read_text(encoding="utf-8")
+    for txt in ("<title>FRIDAY dashboard</title>", "RELIANCE", "Overview", "Agents",
+                "Positions and stop-losses", "Scoreboard vs holding", "Alerts",
+                "Sentiment experiment", "Bullish cases", "PAPER MODE"):
+        assert txt in html, txt
+    live = render_page(None, live=True)
+    assert "/snapshot" in live and "/command" in live  # polls + command box
+
+
+def test_server_serves_live_dashboard(cfg, db, engine):
+    """GET / on the FRIDAY server returns the live dashboard page."""
+    import http.client
+
+    from friday.api import make_server, serve_in_thread
+
+    srv = make_server(cfg, db, engine, "127.0.0.1", 0, "")
+    serve_in_thread(srv)
+    port = srv.server_address[1]
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/")
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8")
+        assert resp.status == 200
+        assert "FRIDAY" in body and "Positions and stop-losses" in body
+        conn.request("GET", "/snapshot")
+        resp2 = conn.getresponse()
+        assert resp2.status == 200
+        assert '"ui"' in resp2.read().decode("utf-8")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_local_source_snapshot(cfg, db, engine):
     """The API snapshot must survive agent-state rows in the database."""
     from friday.api import LocalSource

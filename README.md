@@ -70,9 +70,10 @@ friday/
   digest.py             weekly report
   sentiment_check.py    sentiment-vs-move experiment
   lab.py                multi-rule strategy lab (train/test split)
-  api.py                Local/Remote HTTP API for the app window
-  app.py                tkinter dashboard window
-  dashboard.py          standalone dashboard.html writer (legacy browser view)
+  api.py                Local/Remote HTTP API for the app window + live dashboard page
+  app.py                tkinter app window (dark desk theme, 5 tabs, chat box)
+  dashboard.py          browser dashboard: dashboard.html writer + live page for `serve`
+  viewmodel.py          shared pre-formatted UI rows for the app window and browser
   assistant.py          typed/voice command interpreter
   voice.py              clap wake-up + phrase listening (STT not bundled)
   telegram.py           Telegram bot (alerts + phone control)
@@ -117,14 +118,24 @@ window; includes win rate, profit factor and per-market breakdown).
     4. python main.py alert-test       (sends a test email + pop-up)
     Trades, stop-outs, errors and daily summaries then arrive by email; critical alerts pop up on screen.
 
-## The FRIDAY app (replaces the browser dashboard) and voice
+## The FRIDAY app and browser dashboard, and voice
     python main.py app                 open the window; FRIDAY's trading core runs inside it
     python main.py app --minimized     start hidden in the taskbar, listening
+    python main.py dashboard           write dashboard.html (open in any browser; snapshot, reloads every 60s)
+    python main.py serve               also serves the LIVE dashboard at http://<host>:<port>/ (polls every 5s)
     python main.py voice-test          check speaker, microphone phrases and the clap meter, step by step
+The window and the browser page share one layout: FRIDAY wordmark with the status badges
+(running / paper mode / kill switch / voice) and five tabs — Overview (per-market P&L cards,
+summary line, sentiment-experiment progress bars), Agents, Positions and stop-losses
+(Qty / Bought at / Price now / Stop-loss / Above stop / Unrealized), Scoreboard vs holding
+(FRIDAY vs buy-&-hold plus the trade journal), and Alerts. The kill-switch badge is a button:
+click it to toggle. Typed commands always work in the chat box at the bottom.
 Say "Friday" (or clap twice) and the window jumps to the front; then ask: status, agents, analysis agent,
-stop loss, positions, profit, alerts, progress, kill switch. Typed commands always work. Closing the window with X
-minimises it; quit from the FRIDAY menu. `pip install -r requirements-voice.txt` enables clap detection.
+stop loss, positions, profit, alerts, progress, kill switch. Closing the window with X
+minimises it; quit from the Menu button (top-right). `pip install -r requirements-voice.txt` enables clap detection.
 Settings: FRIDAY_VOICE=off, CLAP_SENSITIVITY=1.0 (higher = easier to trigger).
+On the live browser page the command box posts to the server's /command endpoint; if the
+server has FRIDAY_API_TOKEN set, the page asks for it once and remembers it.
 
 ## Ask FRIDAY (typed or spoken after a clap)
     status / positions / profit / alerts / progress / stop loss
@@ -153,7 +164,8 @@ symbols (mid- and small caps included) per market — 32 symbols per market, ~12
 can be bought or sold. Turn the watch-only tier off with `WATCH_EXTRA=false` in .env.
 
 ## 24/7 on a server
-See deploy/DEPLOY.md. The server runs `python main.py serve`; the laptop app connects with
+See deploy/DEPLOY.md. The server runs `python main.py serve` (it prints the live browser
+dashboard URL — open `http://<host>:8765/` in any browser); the laptop app connects with
 `python main.py app --server http://100.x.y.z:8765` (private Tailscale network, token required).
 
 ## Holiday calendars

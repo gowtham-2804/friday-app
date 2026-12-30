@@ -108,6 +108,7 @@ def cmd_serve(cfg, db, notifier, engine):
         core.shutdown(); print("Cannot start the API:", e); return
     serve_in_thread(server)
     print(f"FRIDAY server running (paper mode). API on {host}:{port}. Stop with Ctrl + C or `systemctl stop friday`.")
+    print(f"Browser dashboard (live): http://{host}:{port}/ — open it in any browser on the network.")
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())

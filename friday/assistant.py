@@ -62,9 +62,10 @@ class Assistant:
             snap = self._safe_snapshot()
             if snap is None:
                 return "The trading core is not reachable right now."
-            orders = snap.get("orders", [])
-            trades = snap.get("trades", [])
-            return (f"Progress: {len(orders)} orders logged, {len(trades)} trades closed, "
+            counts = snap.get("counts") or (snap.get("ui") or {}).get("counts") or {}
+            n_orders = counts.get("orders", len(snap.get("orders", [])))
+            n_trades = counts.get("trades", len(snap.get("trades", [])))
+            return (f"Progress: {n_orders} orders logged, {n_trades} trades closed, "
                     f"kill switch {'ON' if snap.get('kill_switch') else 'off'}.")
 
         # phrase map first (voice), longest phrase wins so "kill switch off"
