@@ -69,6 +69,11 @@ def _trading_days(market: Market, start: date, end: date) -> list[str]:
     return days
 
 
+# Scan cadence: data/stop/price jobs every 30-60s, news/research/trend/
+# pulse/audit every 5 min, signals every 10 min. Literally every second
+# is not used: each data/news/signals pass makes per-symbol Yahoo calls
+# (32 symbols/market), and hammering Yahoo every second would get the
+# IP rate-limited/blocked, after which nothing scans at all.
 # -------------------------------------------------------------------------- agents
 
 def _data_job(cfg, db, notifier, engine, market: Market):
@@ -81,7 +86,7 @@ def _data_job(cfg, db, notifier, engine, market: Market):
         got = data_agent.run(market)
         return f"{len(got)} prices"
 
-    return _market_job(f"{market.value}-data", fn, 300.0, db)
+    return _market_job(f"{market.value}-data", fn, 60.0, db)
 
 
 def _news_job(cfg, db, notifier, market: Market):
@@ -102,7 +107,7 @@ def _news_job(cfg, db, notifier, market: Market):
             total += len(top)
         return f"{total} headlines stored"
 
-    return _market_job(f"{market.value}-news", fn, 1800.0, db)
+    return _market_job(f"{market.value}-news", fn, 300.0, db)
 
 
 def _research_job(cfg, db, notifier, market: Market):
@@ -114,10 +119,10 @@ def _research_job(cfg, db, notifier, market: Market):
         res = agent.run(market)
         return f"{len(res)} stocks scored"
 
-    # Intraday (matches the 30-min news collector): a daily research pass
-    # meant a fresh install got effectively one scoring shot per day, and
-    # usually before any fresh headlines existed.
-    return _market_job(f"{market.value}-research", fn, 1800.0, db)
+    # Fast scanning: research re-scores every 5 min alongside the news
+    # collector (was daily, then 30 min). The direct fetch plus the stored
+    # -headlines fallback keeps sentiment rows flowing intraday.
+    return _market_job(f"{market.value}-research", fn, 300.0, db)
 
 
 def _signals_job(cfg, db, notifier, engine, market: Market):
@@ -131,10 +136,10 @@ def _signals_job(cfg, db, notifier, engine, market: Market):
         sells = sum(1 for d in decisions if d["action"] == "sell" and d["executed"])
         return f"{buys} buys, {sells} sells, {len(decisions)} stocks checked"
 
-    # Hourly re-check (was daily): signals need the sentiment rows the
-    # research agent now writes every 30 min; a daily pass could run
-    # before research and then not retry for 24 h.
-    return _market_job(f"{market.value}-signals", fn, 3600.0, db)
+    # Every 10 min (was daily, then hourly): signals consume the
+    # sentiment rows research writes every 5 min, so check often enough
+    # that a fresh bullish score is acted on the same session.
+    return _market_job(f"{market.value}-signals", fn, 600.0, db)
 
 
 def _summary_job(cfg, db, notifier, engine, market: Market):
@@ -192,7 +197,7 @@ def _stop_monitor_job(cfg, db, notifier, engine, market: Market):
         hits = engine.check_stops(market, prices)
         return f"{hits} stop(s) hit" if hits else "no stops hit"
 
-    return _market_job(f"{market.value}-stop-monitor", fn, 120.0, db)
+    return _market_job(f"{market.value}-stop-monitor", fn, 30.0, db)
 
 
 def _price_check_job(cfg, db, notifier, market: Market):
@@ -218,7 +223,7 @@ def _price_check_job(cfg, db, notifier, market: Market):
                 stale += 1
         return f"{fresh} fresh, {stale} stale"
 
-    return _market_job(f"{market.value}-price-check", fn, 600.0, db)
+    return _market_job(f"{market.value}-price-check", fn, 60.0, db)
 
 
 def _trend_scan_job(cfg, db, notifier, engine, market: Market):
@@ -239,7 +244,7 @@ def _trend_scan_job(cfg, db, notifier, engine, market: Market):
                 down += 1
         return f"{up} up, {down} down, {unknown} unknown"
 
-    return _market_job(f"{market.value}-trend-scan", fn, 3600.0, db)
+    return _market_job(f"{market.value}-trend-scan", fn, 300.0, db)
 
 
 def _sentiment_check_job(cfg, db, notifier, engine, market: Market):
@@ -254,7 +259,7 @@ def _sentiment_check_job(cfg, db, notifier, engine, market: Market):
         return (f"{rep['observations']} obs over {rep['days']}d, "
                 f"bull {bull[0]}/{bull[0] + bull[1]}, bear {bear[0]}/{bear[0] + bear[1]}")
 
-    return _market_job(f"{market.value}-sentiment-check", fn, 86400.0, db)
+    return _market_job(f"{market.value}-sentiment-check", fn, 3600.0, db)
 
 
 def _pnl_report_job(cfg, db, notifier, engine, market: Market):
@@ -270,7 +275,7 @@ def _pnl_report_job(cfg, db, notifier, engine, market: Market):
                           {"realized": realized, "unrealized": unreal, "total": day_pnl})
         return f"day P&L {day_pnl:+.2f} (realized {realized:+.2f})"
 
-    return _market_job(f"{market.value}-pnl-report", fn, 3600.0, db)
+    return _market_job(f"{market.value}-pnl-report", fn, 600.0, db)
 
 
 def _position_audit_job(cfg, db, notifier, engine, market: Market):
@@ -286,7 +291,7 @@ def _position_audit_job(cfg, db, notifier, engine, market: Market):
         return (f"{len(positions)} position(s), value {value:,.2f} "
                 f"(limit {max_pos:,.2f}, open limit {max_open})")
 
-    return _market_job(f"{market.value}-position-audit", fn, 900.0, db)
+    return _market_job(f"{market.value}-position-audit", fn, 300.0, db)
 
 
 def _news_pulse_job(cfg, db, notifier, market: Market):
@@ -305,7 +310,7 @@ def _news_pulse_job(cfg, db, notifier, market: Market):
         notifier.send("info", f"{market.value} news pulse:\n{top}")
         return f"{len(headlines)} headlines"
 
-    return _market_job(f"{market.value}-news-pulse", fn, 3600.0, db)
+    return _market_job(f"{market.value}-news-pulse", fn, 300.0, db)
 
 
 def _risk_scan_job(cfg, db, notifier, engine, market: Market):
@@ -326,7 +331,7 @@ def _risk_scan_job(cfg, db, notifier, engine, market: Market):
             return f"day loss {day_pnl:,.2f} over limit {max_loss:,.2f}"
         return "limits OK"
 
-    return _market_job(f"{market.value}-risk-scan", fn, 600.0, db)
+    return _market_job(f"{market.value}-risk-scan", fn, 120.0, db)
 
 
 def _scoreboard_job(cfg, db, notifier, engine, market: Market):

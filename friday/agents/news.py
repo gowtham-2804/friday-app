@@ -2,12 +2,33 @@
 
 from __future__ import annotations
 
+import threading
 import time
 
 import yfinance as yf
 
 _RSS_URL = "https://feeds.finance.yahoo.com/rss/2.0/headline?s={sym}&region={region}&lang=en-US"
-_REGION = {"IN": "IN", "US": "US", "CRYPTO": "US", "UK": "UK"}
+_REGION = {"IN": "IN", "US": "US", "CRYPTO": "US", "UK": "GB"}
+_LANG = {"GB": "en-GB"}
+_NEWS_LOCK = threading.Lock()
+
+
+def _get_news(symbol: str, count: int, region: str):
+    """get_news with the Yahoo locale set to the symbol's own region.
+
+    yfinance news follows the global locale (default en-US/US). For
+    non-US tickers (.L, .NS) the US-locale request commonly returns an
+    empty list — UK/IN news therefore stored 0 headlines and research
+    had nothing to score. The locale is process-global, so set it under
+    a lock around each call (job threads run per market concurrently).
+    """
+    with _NEWS_LOCK:
+        try:
+            yf.config.locale.region = region
+            yf.config.locale.lang = _LANG.get(region, "en-US")
+        except Exception:
+            pass
+        return yf.Ticker(symbol).get_news(count=count)
 
 
 def yf_news(symbol: str, count: int = 8, region: str = "US") -> list[dict]:
@@ -17,7 +38,7 @@ def yf_news(symbol: str, count: int = 8, region: str = "US") -> list[dict]:
     """
     out: list[dict] = []
     try:
-        items = yf.Ticker(symbol).get_news(count=count) or []
+        items = _get_news(symbol, count, region) or []
         for item in items:
             if not isinstance(item, dict):
                 continue
