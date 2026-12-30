@@ -19,11 +19,12 @@ def yf_news(symbol: str, count: int = 8, region: str = "US") -> list[dict]:
     try:
         items = yf.Ticker(symbol).get_news(count=count) or []
         for item in items:
-            title = (item.get("title") or "").strip()
+            if not isinstance(item, dict):
+                continue
+            title, pub, age = _normalize(item)
             if not title:
                 continue
-            pub = item.get("publisher") or item.get("provider") or "yahoo"
-            out.append({"title": title, "publisher": pub, "age_min": _age_min(item)})
+            out.append({"title": title, "publisher": pub, "age_min": age})
     except Exception:
         pass
     if out:
@@ -31,11 +32,43 @@ def yf_news(symbol: str, count: int = 8, region: str = "US") -> list[dict]:
     return _rss_fallback(symbol, count, region)
 
 
+def _normalize(item: dict) -> tuple[str, str, float | None]:
+    """Pull (title, publisher, age_min) from either get_news shape.
+
+    yfinance >= 0.2.50 returns nested articles: {"id", "content": {title,
+    provider, pubDate}}; older versions returned flat dicts with title /
+    publisher / providerPublishTime. Reading only the flat keys yields no
+    headlines at all on current yfinance — which silently starved the
+    research -> sentiment -> signals pipeline (no positions ever opened).
+    """
+    content = item.get("content") if isinstance(item.get("content"), dict) else {}
+    title = (content.get("title") or item.get("title") or "").strip()
+    pub = (content.get("publisher") or content.get("provider")
+           or item.get("publisher") or item.get("provider") or "yahoo")
+    if isinstance(pub, dict):
+        pub = pub.get("displayName") or pub.get("name") or "yahoo"
+    age = _age_min(content)
+    if age is None:
+        age = _age_min(item)
+    return title, str(pub), age
+
+
 def _age_min(item: dict) -> float | None:
     ts = item.get("providerPublishTime") or item.get("publisherPublishTime")
     if ts:
         try:
             return max(0.0, (time.time() - float(ts)) / 60.0)
+        except (TypeError, ValueError):
+            pass
+    raw = item.get("pubDate") or item.get("displayTime")
+    if raw:
+        try:
+            from datetime import datetime, timezone
+
+            dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return max(0.0, (datetime.now(timezone.utc) - dt).total_seconds() / 60.0)
         except (TypeError, ValueError):
             return None
     return None

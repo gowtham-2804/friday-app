@@ -114,7 +114,10 @@ def _research_job(cfg, db, notifier, market: Market):
         res = agent.run(market)
         return f"{len(res)} stocks scored"
 
-    return _market_job(f"{market.value}-research", fn, 86400.0, db)
+    # Intraday (matches the 30-min news collector): a daily research pass
+    # meant a fresh install got effectively one scoring shot per day, and
+    # usually before any fresh headlines existed.
+    return _market_job(f"{market.value}-research", fn, 1800.0, db)
 
 
 def _signals_job(cfg, db, notifier, engine, market: Market):
@@ -128,7 +131,10 @@ def _signals_job(cfg, db, notifier, engine, market: Market):
         sells = sum(1 for d in decisions if d["action"] == "sell" and d["executed"])
         return f"{buys} buys, {sells} sells, {len(decisions)} stocks checked"
 
-    return _market_job(f"{market.value}-signals", fn, 86400.0, db)
+    # Hourly re-check (was daily): signals need the sentiment rows the
+    # research agent now writes every 30 min; a daily pass could run
+    # before research and then not retry for 24 h.
+    return _market_job(f"{market.value}-signals", fn, 3600.0, db)
 
 
 def _summary_job(cfg, db, notifier, engine, market: Market):
