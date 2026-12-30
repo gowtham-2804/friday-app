@@ -17,6 +17,7 @@ from friday.api import make_server, serve_in_thread
 from friday.core import start_core
 from friday.digest import build_digest
 from friday.doctor import format_checks, run_checks
+from friday.heartbeat import is_alive
 from friday.holidays import describe, next_closures
 from friday.lock import SingleInstance
 from friday.power import allow_sleep, keep_awake
@@ -672,7 +673,11 @@ def cmd_app(cfg, db, notifier, engine):
         source = RemoteSource(server, os.getenv("FRIDAY_API_TOKEN", ""))
     else:
         core = start_core(cfg, db, notifier, engine)
-        source = LocalSource(cfg, db, engine, live=core is not None)
+        # 'live' must reflect whether FRIDAY is actually running globally, not
+        # whether THIS window started the core. In watcher mode (another FRIDAY
+        # holds the lock) the heartbeat tells the truth; otherwise this window's
+        # own core is live. Otherwise the status bar falsely reads "NOT running".
+        source = LocalSource(cfg, db, engine, live=core is not None or is_alive(db))
         if core is None:
             print("FRIDAY is already running in another window; this window just watches it.")
         elif keep_awake():
