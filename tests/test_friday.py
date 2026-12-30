@@ -1544,3 +1544,19 @@ def test_agents_command_grouped_by_market(cfg, db, engine, capsys):
     # each agent appears under its own market heading
     assert idx[0] < out.index("IN-data") < idx[1]
     assert idx[3] < out.index("CRYPTO-data") < idx[4]
+
+
+def test_fit_window_size_clamps_to_screen():
+    from friday.viewmodel import fit_window_size
+    # Big screen: the wanted size is used unchanged.
+    assert fit_window_size(1920, 1080) == (1100, 760)
+    # Laptop screen: height clamped to screen minus margin.
+    assert fit_window_size(1366, 768) == (1100, 744)
+    # Small/scaled display: both dimensions clamp, so the pinned chat
+    # command box at the bottom stays on screen and typeable.
+    assert fit_window_size(800, 600) == (776, 576)
+    assert fit_window_size(1024, 600) == (1000, 576)
+    # Degenerate tiny screen: floors keep a usable minimum.
+    assert fit_window_size(320, 240) == (296, 216)
+    # Custom wanted size still clamps.
+    assert fit_window_size(1920, 1080, want_w=2000, want_h=1200) == (1896, 1056)
