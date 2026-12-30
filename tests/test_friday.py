@@ -1655,7 +1655,7 @@ def test_research_records_sentiment_from_stored_news(cfg, db, monkeypatch):
     fetched = []
     monkeypatch.setattr(ra, "yf_news",
                         lambda *a, **k: fetched.append(a[0] if a else None) or [])
-    monkeypatch.setattr(ra, "get_fundamentals", lambda db, ticker: {})
+    monkeypatch.setattr(ra, "get_fundamentals", lambda db, ticker, cfg=None: {})
     db.set_state_json("news:IN:RELIANCE", [
         {"title": "Record profit surge as company beats earnings estimates strongly",
          "publisher": "Reuters"},
@@ -1897,7 +1897,7 @@ def test_research_blends_analyst_score(cfg, db, monkeypatch):
     db.set_state_json("news:IN:RELIANCE", heads)
     info = {"pe": 22.0, "roe": 0.18, "debt_to_equity": 0.8, "dividend_yield": 0.01,
             "recommendation": 1.0, "n_analysts": 12, "target_mean": 3200.0}
-    monkeypatch.setattr(ra, "get_fundamentals", lambda db_, ticker: info)
+    monkeypatch.setattr(ra, "get_fundamentals", lambda db_, ticker, cfg=None: info)
     monkeypatch.setattr(ra, "yf_news", lambda *a, **k: [])
     agent = ra.ResearchAgent(cfg, db, StubNotifier(db))
     res = agent.run(Market.IN)
@@ -1934,3 +1934,141 @@ def test_config_fundamentals_defaults():
     assert c.analyst_weight == 0.3 and c.analyst_min_opinions == 3
     assert c.fundamentals_gate is True
     assert c.fund_max_pe == 40.0 and c.fund_min_roe == 0.05 and c.fund_max_debt_equity == 2.0
+
+
+def _fake_resp(payload):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(json=lambda: payload, raise_for_status=lambda: None)
+
+
+def test_config_provider_defaults():
+    c = Config(paper_trading=True)
+    assert c.finbert_enabled is False and c.finbert_model == "ProsusAI/finbert"
+    assert c.eodhd_api_key == "" and c.finnhub_api_key == ""
+
+
+def test_eodhd_symbol_mapping_and_latest_close(monkeypatch):
+    from friday.agents import eodhd
+
+    assert eodhd.eodhd_symbol("IN", "RELIANCE") == "RELIANCE.NSE"
+    assert eodhd.eodhd_symbol("IN", "RELIANCE.NS") == "RELIANCE.NSE"
+    assert eodhd.eodhd_symbol("UK", "HSBA") == "HSBA.LSE"
+    assert eodhd.eodhd_symbol("US", "AAPL") == "AAPL.US"
+    assert eodhd.eodhd_symbol("CRYPTO", "BTC") is None
+    assert eodhd.latest_close("", "US", "AAPL") is None  # no key -> no call
+    rows = [{"close": 100.0}, {"close": 0}, {"close": 112.5}]
+    monkeypatch.setattr(eodhd.requests, "get", lambda url, params=None, timeout=None: _fake_resp(rows))
+    assert eodhd.latest_close("k", "US", "AAPL") == 112.5
+    monkeypatch.setattr(eodhd.requests, "get",
+                        lambda url, params=None, timeout=None: _fake_resp([{"close": 0}]))
+    assert eodhd.latest_close("k", "US", "AAPL") is None
+
+
+def test_finnhub_news_recommendation_and_us_symbol(monkeypatch):
+    import time as _time
+
+    from friday.agents import finnhub
+
+    assert finnhub.us_symbol("AAPL") == "AAPL"
+    assert finnhub.us_symbol("RELIANCE.NS") is None
+    assert finnhub.us_symbol("BTC-USD") is None
+    assert finnhub.company_news("", "AAPL") == []  # no key -> no-op
+    assert finnhub.recommendation("", "AAPL") is None
+    news_rows = [{"headline": "Apple unveils new chip", "source": "Reuters",
+                  "datetime": int(_time.time()) - 3600},
+                 {"headline": "", "source": "X", "datetime": 0},
+                 {"source": "no headline"}]
+    monkeypatch.setattr(finnhub.requests, "get",
+                        lambda url, params=None, timeout=None: _fake_resp(news_rows))
+    got = finnhub.company_news("k", "AAPL")
+    assert len(got) == 1 and got[0]["title"] == "Apple unveils new chip"
+    assert got[0]["publisher"] == "Reuters" and got[0]["age_min"] >= 59.0
+    rec_rows = [{"strongBuy": 2, "buy": 4, "hold": 3, "sell": 1, "strongSell": 0}]
+    monkeypatch.setattr(finnhub.requests, "get",
+                        lambda url, params=None, timeout=None: _fake_resp(rec_rows))
+    rec = finnhub.recommendation("k", "AAPL")
+    assert rec == {"recommendation": 2.3, "n_analysts": 10}
+
+
+def test_finnhub_merge_news_dedupes_and_keeps_yahoo_first(monkeypatch):
+    from friday.agents import finnhub
+
+    monkeypatch.setattr(finnhub, "company_news", lambda key, sym, days=7: [
+        {"title": "Same headline", "publisher": "finnhub", "age_min": 5.0},
+        {"title": "Extra headline", "publisher": "finnhub", "age_min": 9.0}])
+    yahoo = [{"title": "same headline", "publisher": "Yahoo", "age_min": 1.0}]
+    merged = finnhub.merge_news("k", "AAPL", yahoo, count=8)
+    assert [h["publisher"] for h in merged] == ["Yahoo", "finnhub"]
+    assert finnhub.merge_news("k", "AAPL", yahoo, count=1) == yahoo
+    assert finnhub.merge_news("", "AAPL", yahoo) == yahoo  # no key -> unchanged
+
+
+def test_finbert_score_fallback_and_average(monkeypatch):
+    from friday.agents import finbert_sentiment as fb
+
+    monkeypatch.setattr(fb, "_load", lambda model_name: None)
+    assert fb.score_texts(["anything"]) is None  # libs missing -> None (VADER path)
+    monkeypatch.setattr(fb, "score_texts", lambda texts, model_name="ProsusAI/finbert": [0.8, -0.2, 0.4])
+    heads = [{"title": "a"}, {"title": "b"}, {"title": "c"}, {"title": ""}]
+    score, reason = fb.headlines_score("ProsusAI/finbert", heads)
+    assert score == pytest.approx(1.0 / 3.0) and reason == "FinBERT 3 headlines"
+    fb.reset()
+
+
+def test_research_uses_finbert_when_enabled(cfg, db, monkeypatch):
+    import friday.agents.research_agent as ra
+
+    cfg.finbert_enabled = True
+    heads = [{"title": "Shares jump after results beat estimates", "publisher": "Reuters"},
+             {"title": "Brokerages raise targets after strong quarter", "publisher": "ET"},
+             {"title": "Analysts positive on guidance", "publisher": "Moneycontrol"}]
+    db.set_state_json("news:IN:RELIANCE", heads)
+    monkeypatch.setattr(ra, "get_fundamentals", lambda db_, ticker, cfg=None: {})
+    monkeypatch.setattr(ra, "_finbert_headlines_score",
+                        lambda model, fresh: (0.9, "FinBERT 3 headlines"))
+    agent = ra.ResearchAgent(cfg, db, StubNotifier(db))
+    res = agent.run(Market.IN)
+    assert res["RELIANCE"]["score"] == pytest.approx(0.9)
+    rows = db._query("SELECT score, reason FROM sentiment WHERE market='IN' AND symbol='RELIANCE'")
+    assert rows and float(rows[0]["score"]) == pytest.approx(0.9)
+    assert "FinBERT" in rows[0]["reason"]
+    # Enabled but unavailable (None) -> plain VADER score, same as before.
+    monkeypatch.setattr(ra, "_finbert_headlines_score", lambda model, fresh: None)
+    agent.run(Market.IN)
+    hs, _ = ra._offline_score(heads)
+    rows = db._query("SELECT score FROM sentiment WHERE market='IN' AND symbol='RELIANCE' ORDER BY rowid DESC")
+    assert float(rows[0]["score"]) == pytest.approx(hs)
+
+
+def test_data_agent_fallback_fills_yahoo_gap(cfg, db, monkeypatch):
+    from friday.agents.data_agent import DataAgent
+
+    agent = DataAgent(db, {}, StubNotifier(db), watchlist={Market.US: ["AAPL"]},
+                      fallback_fn=lambda m, s: 123.5)
+    monkeypatch.setattr(agent, "_download_prices", lambda tickers: {})
+    monkeypatch.setattr(agent, "_price_for", lambda market, sym: None)
+    assert agent.run(Market.US) == {"AAPL": 123.5}
+    # Yahoo has data -> fallback is not consulted.
+    calls = []
+    agent2 = DataAgent(db, {}, StubNotifier(db), watchlist={Market.US: ["AAPL"]},
+                       fallback_fn=lambda m, s: calls.append(s) or 999.0)
+    monkeypatch.setattr(agent2, "_download_prices", lambda tickers: {"AAPL": 100.0})
+    assert agent2.run(Market.US) == {"AAPL": 100.0} and calls == []
+
+
+def test_fundamentals_finnhub_fills_missing_consensus(db, monkeypatch):
+    import friday.agents.finnhub as fh
+    import friday.agents.fundamentals as fund
+
+    yahoo = {"pe": 20.0, "roe": 0.2, "debt_to_equity": 0.5, "dividend_yield": 0.0,
+             "recommendation": None, "n_analysts": 0, "target_mean": None}
+    monkeypatch.setattr(fund, "fetch_info", lambda ticker: dict(yahoo))
+    monkeypatch.setattr(fh, "recommendation",
+                        lambda key, sym: {"recommendation": 2.0, "n_analysts": 9})
+    info = fund.get_fundamentals(db, "AAPL", cfg=Config(finnhub_api_key="k"))
+    assert info["recommendation"] == 2.0 and info["n_analysts"] == 9
+    assert fund.analyst_score(info) == pytest.approx(0.5)
+    # Without a key (or cfg) Yahoo's missing consensus stays missing.
+    plain = fund.get_fundamentals(db, "MSFT")
+    assert plain["recommendation"] is None

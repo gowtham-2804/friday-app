@@ -18,6 +18,8 @@ from ..watchlist import all_watch
 from .news import _REGION, yf_news
 from .fundamentals import analyst_score, get_fundamentals
 from .fundamentals import summary as fund_summary
+from .finbert_sentiment import headlines_score as _finbert_headlines_score
+from .finnhub import merge_news as _finnhub_merge_news
 
 try:
     from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
@@ -95,6 +97,19 @@ class ResearchAgent:
         self.notifier = notifier
         self.llm_fn = llm_fn  # set when an AI key is configured
 
+    def _default_score(self, headlines):
+        """Built-in scorer chain: FinBERT (when enabled) -> VADER offline.
+
+        FinBERT being enabled but unavailable (optional deps missing,
+        model download failed) returns None from the FinBERT layer and
+        lands here on the same VADER score as always.
+        """
+        if getattr(self.cfg, "finbert_enabled", False):
+            scored = _finbert_headlines_score(self.cfg.finbert_model, headlines)
+            if scored is not None:
+                return scored
+        return _offline_score(headlines)
+
     @classmethod
     def from_config(cls, cfg: Config, db: DB, notifier: Notifier) -> "ResearchAgent":
         llm_fn = None
@@ -120,6 +135,12 @@ class ResearchAgent:
                     headlines = yf_news(_ticker(market, sym), count=8, region=_REGION.get(market.value, "US"))
                 except Exception:
                     headlines = []
+                if market == Market.US and getattr(self.cfg, "finnhub_api_key", ""):
+                    try:
+                        headlines = _finnhub_merge_news(
+                            self.cfg.finnhub_api_key, sym, headlines, count=8)
+                    except Exception:
+                        pass
                 max_age = self.cfg.research_max_age_min
                 fresh = [h for h in headlines
                          if h.get("age_min") is None or h["age_min"] <= max_age]
@@ -127,7 +148,7 @@ class ResearchAgent:
                     fresh = stored
             # Refresh the cached fundamentals snapshot (24h TTL) regardless
             # of the headline outcome: the signal quality gate reads it.
-            info = get_fundamentals(self.db, _ticker(market, sym))
+            info = get_fundamentals(self.db, _ticker(market, sym), cfg=self.cfg)
             if not fresh:
                 results[sym] = {"label": "neutral", "score": 0.0,
                                 "reason": "no fresh headlines", "n_headlines": 0,
@@ -139,11 +160,11 @@ class ResearchAgent:
                     score, reason = scored
                     n = len(fresh)
                 else:
-                    score, reason = _offline_score(fresh)
+                    score, reason = self._default_score(fresh)
                     n = len(fresh)
-                    reason = f"offline fallback: {reason}"
+                    reason = f"fallback: {reason}"
             else:
-                score, reason = _offline_score(fresh)
+                score, reason = self._default_score(fresh)
                 n = len(fresh)
             if n < self.cfg.signal_min_headlines:
                 results[sym] = {"label": "neutral", "score": score,

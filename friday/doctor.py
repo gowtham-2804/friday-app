@@ -36,6 +36,16 @@ def run_checks(cfg: Config, db: DB, engine=None) -> list[tuple[str, bool, str]]:
             "keys present" if cfg.alpaca_key and cfg.alpaca_secret else "missing ALPACA_KEY/ALPACA_SECRET")
     else:
         add("broker", True, "paper simulator (US uses Alpaca paper only when USE_ALPACA=true)")
+    if getattr(cfg, "finbert_enabled", False):
+        from .agents.finbert_sentiment import available as _finbert_available
+
+        fb_ok = _finbert_available()
+        add("finbert", fb_ok,
+            f"{cfg.finbert_model}" if fb_ok else "libraries missing (pip install -r requirements-ai.txt)")
+    if getattr(cfg, "eodhd_api_key", ""):
+        add("eodhd", True, "fallback prices ready (Yahoo gaps only)")
+    if getattr(cfg, "finnhub_api_key", ""):
+        add("finnhub", True, "US news + analyst fallback configured")
     channels = []
     if cfg.telegram_token and cfg.telegram_chat_id:
         channels.append("telegram")

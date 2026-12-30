@@ -1,0 +1,6 @@
+# Optional FinBERT sentiment for the research agent (FINBERT_ENABLED=true).
+# NOT needed for normal operation — VADER scoring works without these.
+# Large download (~1-2 GB with torch CPU wheels); install once:
+#   pip install -r requirements-ai.txt
+transformers>=4.40
+torch>=2.2
