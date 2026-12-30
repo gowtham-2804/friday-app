@@ -113,6 +113,12 @@ class ResearchAgent:
             fresh = [h for h in headlines
                      if h.get("age_min") is None or h["age_min"] <= max_age]
             if not fresh:
+                # Fall back to the latest headlines the news agent stored
+                # (refreshed every 30 min) when this fetch serves nothing
+                # fresh, instead of scoring nothing at all.
+                stored = self.db.get_state_json(f"news:{market.value}:{sym}") or []
+                fresh = [h for h in stored if isinstance(h, dict) and h.get("title")]
+            if not fresh:
                 results[sym] = {"label": "neutral", "score": 0.0,
                                 "reason": "no fresh headlines", "n_headlines": 0}
                 continue

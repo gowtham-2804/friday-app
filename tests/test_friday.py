@@ -1577,3 +1577,116 @@ def test_app_chat_is_reserved_space_before_tabs():
     assert chat_seg.index('cmd_frame.pack(side=tk.BOTTOM') < chat_seg.index('chat_frame.pack(side=tk.BOTTOM')
     assert 'self.entry.focus_set()' in chat_seg
     assert 'self._on_command' in chat_seg
+
+
+def test_yf_news_parses_nested_get_news_shape(monkeypatch):
+    """yfinance >= 0.2.50 get_news returns {"id", "content": {...}} items.
+    Reading only flat keys used to yield zero headlines, starving the
+    research -> sentiment -> signals pipeline (no position ever opened)."""
+    from datetime import datetime, timezone
+
+    import friday.agents.news as news_mod
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    class FakeTicker:
+        def __init__(self, sym):
+            pass
+
+        def get_news(self, count=10):
+            return [
+                {"id": "1", "content": {"title": "Profits surge past estimates",
+                                        "provider": {"displayName": "Reuters"},
+                                        "pubDate": now_iso}},
+                {"id": "2", "content": {"title": "Brokerage sees record growth",
+                                        "provider": "Moneycontrol",
+                                        "pubDate": now_iso}},
+            ]
+
+    monkeypatch.setattr(news_mod.yf, "Ticker", FakeTicker)
+    out = news_mod.yf_news("RELIANCE.NS", count=5, region="IN")
+    assert [h["title"] for h in out] == ["Profits surge past estimates",
+                                        "Brokerage sees record growth"]
+    assert out[0]["publisher"] == "Reuters"
+    assert out[1]["publisher"] == "Moneycontrol"
+    assert out[0]["age_min"] is not None and out[0]["age_min"] < 5
+
+
+def test_yf_news_parses_legacy_flat_shape(monkeypatch):
+    import time
+
+    import friday.agents.news as news_mod
+
+    class FakeTicker:
+        def __init__(self, sym):
+            pass
+
+        def get_news(self, count=10):
+            return [{"title": "Legacy flat headline", "publisher": "Yahoo Finance",
+                     "providerPublishTime": int(time.time()) - 3600}]
+
+    monkeypatch.setattr(news_mod.yf, "Ticker", FakeTicker)
+    out = news_mod.yf_news("TCS.NS", count=5, region="IN")
+    assert out[0]["title"] == "Legacy flat headline"
+    assert 55 < out[0]["age_min"] < 65
+
+
+def test_yf_news_rss_fallback_when_get_news_empty(monkeypatch):
+    import friday.agents.news as news_mod
+
+    class FakeTicker:
+        def __init__(self, sym):
+            pass
+
+        def get_news(self, count=10):
+            return []
+
+    monkeypatch.setattr(news_mod.yf, "Ticker", FakeTicker)
+    monkeypatch.setattr(news_mod, "_rss_fallback",
+                        lambda symbol, count, region="US": [
+                            {"title": "rss item", "publisher": "rss", "age_min": None}])
+    out = news_mod.yf_news("INFY.NS", count=5, region="IN")
+    assert out == [{"title": "rss item", "publisher": "rss", "age_min": None}]
+
+
+def test_research_records_sentiment_from_stored_news(cfg, db, monkeypatch):
+    """With no fresh direct fetch, research scores the headlines the news
+    agent stored (every 30 min) instead of recording nothing."""
+    import friday.agents.research_agent as ra
+    monkeypatch.setattr(ra, "yf_news", lambda *a, **k: [])
+    db.set_state_json("news:IN:RELIANCE", [
+        {"title": "Record profit surge as company beats earnings estimates strongly",
+         "publisher": "Reuters"},
+        {"title": "Shares rally after brokerages upgrade target on excellent growth outlook",
+         "publisher": "Moneycontrol"},
+        {"title": "Investors cheer exceptional results and robust demand outlook",
+         "publisher": "ET"},
+    ])
+    agent = ra.ResearchAgent(cfg, db, StubNotifier(db))
+    res = agent.run(Market.IN)
+    assert res["RELIANCE"]["n_headlines"] == 3
+    rows = db._query("SELECT score FROM sentiment WHERE market='IN' AND symbol='RELIANCE'")
+    assert rows and float(rows[0]["score"]) > 0.3
+
+
+def test_signal_agent_buys_on_fresh_bullish_sentiment_and_uptrend(cfg, db, engine, monkeypatch):
+    import friday.agents.signal_agent as sa
+    db.record_prices("IN", {"RELIANCE": 174.5})
+    db.record_sentiment("IN", "RELIANCE", 0.6, "bullish", "test", 4)
+    bars = pd.DataFrame({"Close": [100.0 + i * 0.5 for i in range(150)]})  # last 174.5, rising
+    monkeypatch.setattr(sa, "yf_bars", lambda ticker, period="1y": bars)
+    agent = sa.SignalAgent(cfg, db, engine)
+    d = agent._decide(Market.IN, "RELIANCE")
+    assert d["action"] == "buy" and d["executed"], d
+    broker = engine.brokers[Market.IN]
+    pos = broker.get_positions().get("RELIANCE")
+    assert pos is not None and pos.qty > 0
+    assert 0 < broker.stops.get("RELIANCE", 0) < pos.avg_price
+
+
+def test_research_and_signals_jobs_run_intraday(cfg, db, engine):
+    """Research/signals must re-check intraday (was 86400s = once daily, so
+    a fresh install effectively never lined up fresh sentiment + signal)."""
+    from friday.core import _research_job, _signals_job
+    n = StubNotifier(db)
+    assert _research_job(cfg, db, n, Market.IN).interval_s == 1800.0
+    assert _signals_job(cfg, db, n, engine, Market.IN).interval_s == 3600.0
