@@ -489,7 +489,13 @@ class FridayApp:
     def _refresh_positions(self, ui: dict) -> None:
         tree = self.positions_tree
         tree.delete(*tree.get_children())
-        for r in ui.get("positions", []):
+        rows = ui.get("positions", [])
+        if not rows:
+            tree.insert("", tk.END,
+                        values=("—", "No open positions — FRIDAY is watching.", "", "", "", "", "", ""),
+                        tags=("dim",))
+            return
+        for r in rows:
             tags = ()
             if r.get("up") is True:
                 tags = ("up",)
@@ -506,7 +512,7 @@ class FridayApp:
         tree.delete(*tree.get_children())
         for x in ui.get("scoreboard", []):
             pnl = x.get("friday_pnl")
-            tags = ("up",) if (pnl is not None and pnl >= 0) else (("down",) if pnl is not None else ())
+            tags = ("up",) if (pnl is not None and pnl > 0) else (("down",) if pnl is not None and pnl < 0 else ())
             tree.insert("", tk.END,
                         values=(x.get("label", x.get("market", "")), x.get("friday_pnl_fmt", "-"),
                                 x.get("benchmark_fmt", "-"), x.get("n_symbols", "-")),
@@ -520,7 +526,7 @@ class FridayApp:
         jtree.delete(*jtree.get_children())
         for x in j.get("per_market", []):
             pnl = x.get("pnl")
-            tags = ("up",) if (pnl is not None and pnl >= 0) else (("down",) if pnl is not None else ())
+            tags = ("up",) if (pnl is not None and pnl > 0) else (("down",) if pnl is not None and pnl < 0 else ())
             jtree.insert("", tk.END,
                          values=(x.get("label", x.get("market", "")), x.get("trades", 0),
                                  x.get("wins", 0), x.get("win_rate_fmt", "-"), x.get("pnl_fmt", "-")),

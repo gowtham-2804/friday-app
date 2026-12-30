@@ -409,6 +409,8 @@ def test_ui_from_snapshot_photo_math():
     assert rows["NVDA"]["up"] is False
     assert "2 open position(s), 2 protected by a stop-loss" in ui["summary"]
     assert "KILL SWITCH ON" in ui["summary"]
+    # a market with no positions shows a signed zero on its card, not "-"
+    assert [m for m in ui["markets"] if m["code"] == "CRYPTO"][0]["unrealized_fmt"] == "+$0.00"
 
 
 def test_local_source_snapshot_has_ui(cfg, db, engine):

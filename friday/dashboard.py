@@ -181,7 +181,7 @@ let activeTab = (location.hash || "#overview").slice(1);
 const $ = id => document.getElementById(id);
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
 function fmtTs(ts){const s=String(ts||"");return s.length>=16?s.slice(5,16).replace("T"," "):(s||"-");}
-function signedClass(v){return v==null?"":(v<0?"down":"up");}
+function signedClass(v){return v==null||v===0?"":(v<0?"down":"up");}
 function emptyRow(n,msg){return '<tr><td colspan="'+n+'" class="empty">'+esc(msg)+"</td></tr>";}
 
 function render(){
