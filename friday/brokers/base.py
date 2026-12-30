@@ -1,4 +1,4 @@
-"""Broker interface shared by the simulator and the Alpaca paper adapter."""
+"""Broker interface implemented by the built-in paper simulator."""
 
 from __future__ import annotations
 
