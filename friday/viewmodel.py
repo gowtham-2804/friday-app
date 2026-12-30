@@ -104,6 +104,19 @@ def human_gap(seconds: float) -> str:
     return f"{seconds} s"
 
 
+def fit_window_size(screen_w, screen_h, want_w=1100, want_h=760, margin=24):
+    """Clamp the app window size so it always fits on screen.
+
+    A fixed 1100x760 window can extend below a scaled/small display,
+    pushing the pinned chat command box off-screen where it cannot be
+    typed in. Never return more than the screen minus ``margin`` (and
+    never absurdly small either).
+    """
+    w = min(want_w, max(240, int(screen_w) - margin))
+    h = min(want_h, max(200, int(screen_h) - margin))
+    return w, h
+
+
 # ------------------------------------------------------------------------ rows
 
 def position_rows(positions: dict, last_prices: dict) -> list[dict]:

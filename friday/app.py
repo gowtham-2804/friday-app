@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from tkinter import ttk
 
 from .appstate import AppState
-from .viewmodel import MARKET_ORDER, fmt_ts, ui_from_snapshot
+from .viewmodel import MARKET_ORDER, fit_window_size, fmt_ts, ui_from_snapshot
 
 # ---- palette (dark desk theme) ----
 BG = "#14171c"        # window background
@@ -60,8 +60,12 @@ class FridayApp:
         self._prev_active = state.last_active if state else ""
 
         root.title("FRIDAY")
-        root.geometry("1100x760")
-        root.minsize(880, 560)
+        # Fit the window to the screen: a fixed 1100x760 can spill below a
+        # scaled/small display and hide the chat command box at the bottom.
+        win_w, win_h = fit_window_size(root.winfo_screenwidth(),
+                                       root.winfo_screenheight())
+        root.geometry(f"{win_w}x{win_h}")
+        root.minsize(min(880, win_w), min(560, win_h))
         root.configure(bg=BG)
 
         self._style()
@@ -270,8 +274,22 @@ class FridayApp:
     # ------------------------------------------------------------------- chat
 
     def _build_chat(self) -> None:
+        # Pin the command box to the very bottom FIRST (side=BOTTOM) so it
+        # stays on screen and typeable even when the window is tall; the
+        # chat log sits directly above it and the tabs fill what remains.
+        cmd_frame = tk.Frame(self.root, bg=BG)
+        cmd_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=14, pady=(0, 12))
+        tk.Label(cmd_frame, text=">", font=(FONT, 12, "bold"), fg=MUTED, bg=BG).pack(side=tk.LEFT)
+        self.cmd_var = tk.StringVar()
+        self.entry = tk.Entry(cmd_frame, textvariable=self.cmd_var, font=(FONT, 11),
+                              bg="#0b0d10", fg=TEXT, insertbackground=TEXT,
+                              relief=tk.FLAT, highlightthickness=1,
+                              highlightbackground=LINE, highlightcolor=CYAN)
+        self.entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 0), ipady=5)
+        self.entry.bind("<Return>", self._on_command)
+
         chat_frame = tk.Frame(self.root, bg=BG)
-        chat_frame.pack(fill=tk.BOTH, padx=14, pady=(6, 4))
+        chat_frame.pack(side=tk.BOTTOM, fill=tk.BOTH, padx=14, pady=(6, 4))
         self.log = tk.Text(chat_frame, height=7, wrap=tk.WORD, state=tk.DISABLED,
                            bg="#0e1116", fg=TEXT, font=(FONT, 10),
                            insertbackground=TEXT, relief=tk.FLAT,
@@ -285,17 +303,9 @@ class FridayApp:
         self.log.tag_configure("friday", foreground=GREEN, font=(FONT, 10, "bold"))
         self.log.tag_configure("you", foreground=CYAN, font=(FONT, 10, "bold"))
         self.log.tag_configure("sys", foreground=MUTED)
-
-        cmd_frame = tk.Frame(self.root, bg=BG)
-        cmd_frame.pack(fill=tk.X, padx=14, pady=(0, 12))
-        tk.Label(cmd_frame, text=">", font=(FONT, 12, "bold"), fg=MUTED, bg=BG).pack(side=tk.LEFT)
-        self.cmd_var = tk.StringVar()
-        self.entry = tk.Entry(cmd_frame, textvariable=self.cmd_var, font=(FONT, 11),
-                              bg="#0b0d10", fg=TEXT, insertbackground=TEXT,
-                              relief=tk.FLAT, highlightthickness=1,
-                              highlightbackground=LINE, highlightcolor=CYAN)
-        self.entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 0), ipady=5)
-        self.entry.bind("<Return>", self._on_command)
+        # The log is display-only; clicking it focuses the command box so
+        # typing always lands in the entry below.
+        self.log.bind("<Button-1>", lambda _event: self.entry.focus_set())
         self.entry.focus_set()
 
     # --------------------------------------------------------------- log/chat
