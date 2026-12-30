@@ -87,6 +87,12 @@ class Config:
     fund_min_roe: float = 0.05
     fund_max_debt_equity: float = 2.0
 
+    # optional providers (blank/off = built-in path; each degrades gracefully)
+    finbert_enabled: bool = False
+    finbert_model: str = "ProsusAI/finbert"
+    eodhd_api_key: str = ""
+    finnhub_api_key: str = ""
+
     # round-trip costs (fraction of position value per buy+sell)
     cost_in_pct: float = 0.0025
     cost_us_pct: float = 0.001
@@ -175,6 +181,10 @@ def load_config(path: str = ".env") -> Config:
         fund_max_pe=_f(g("FUND_MAX_PE"), 40.0),
         fund_min_roe=_f(g("FUND_MIN_ROE"), 0.05),
         fund_max_debt_equity=_f(g("FUND_MAX_DEBT_EQUITY"), 2.0),
+        finbert_enabled=_b(g("FINBERT_ENABLED")),
+        finbert_model=g("FINBERT_MODEL", "ProsusAI/finbert"),
+        eodhd_api_key=g("EODHD_API_KEY"),
+        finnhub_api_key=g("FINNHUB_API_KEY"),
         cost_in_pct=_f(g("COST_IN_PCT"), 0.0025),
         cost_us_pct=_f(g("COST_US_PCT"), 0.001),
         cost_crypto_pct=_f(g("COST_CRYPTO_PCT"), 0.002),

@@ -17,6 +17,8 @@ import threading
 from datetime import date, datetime, timedelta, timezone
 
 from .agents.data_agent import DataAgent
+from .agents.eodhd import latest_close as eodhd_latest_close
+from .agents.finnhub import merge_news as finnhub_merge_news
 from .agents.news import _REGION, yf_news
 from .agents.research_agent import ResearchAgent
 from .agents.signal_agent import SignalAgent
@@ -77,8 +79,15 @@ def _trading_days(market: Market, start: date, end: date) -> list[str]:
 # -------------------------------------------------------------------------- agents
 
 def _data_job(cfg, db, notifier, engine, market: Market):
+    # Optional EODHD fallback: only consulted for symbols Yahoo has no
+    # price for; entirely off without an EODHD_API_KEY.
+    fallback_fn = None
+    if getattr(cfg, "eodhd_api_key", ""):
+        def fallback_fn(m, s, _key=cfg.eodhd_api_key):
+            return eodhd_latest_close(_key, m.value, s)
+
     data_agent = DataAgent(db, engine.brokers, notifier, watchlist=all_watch(cfg.watch_extra),
-                           engine=engine)
+                           engine=engine, fallback_fn=fallback_fn)
 
     def fn():
         if not is_open(market):
@@ -101,6 +110,11 @@ def _news_job(cfg, db, notifier, market: Market):
                 headlines = yf_news(yf_symbol(market, sym), count=5, region=_REGION.get(market.value, "US"))
             except Exception:
                 headlines = []
+            if market == Market.US and getattr(cfg, "finnhub_api_key", ""):
+                try:
+                    headlines = finnhub_merge_news(cfg.finnhub_api_key, sym, headlines, count=5)
+                except Exception:
+                    pass
             top = [{"title": h["title"], "publisher": h["publisher"]} for h in headlines[:3]]
             if top:
                 db.set_state_json(f"news:{market.value}:{sym}", top)

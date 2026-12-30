@@ -40,9 +40,12 @@ stock jobs respect their sessions.
   risk-scan, scoreboard, gap-report, research-digest) plus shared core/heartbeat/risk/
   weekly-digest agents. Stock jobs run in their sessions (IST / New York / London)
   and skip market holidays; crypto jobs run 24/7. Agent crashes raise a critical alert, not a crash.
-- `friday/agents/`: data (prices + stop checks), news, research scoring (offline VADER by
-  default, optional Gemini/Anthropic, blended with Yahoo analyst ratings), signals
-  (sentiment + trend, fundamental quality gate on PE/ROE/leverage).
+- `friday/agents/`: data (prices + stop checks; optional EODHD fallback prices when Yahoo
+  has a gap), news (Yahoo, plus optional Finnhub US headlines merged in), research scoring
+  (offline VADER by default, optional Gemini/Anthropic, optional FinBERT via
+  `pip install -r requirements-ai.txt`, blended with Yahoo analyst ratings — the Finnhub
+  consensus fills gaps for US tickers), signals (sentiment + trend, fundamental quality
+  gate on PE/ROE/leverage).
 - `friday/analytics.py`: portfolio analytics and trade journal — valuation across markets,
   win rate / expectancy of closed trades, FRIDAY vs buy-and-hold benchmark, and a per-market
   risk summary. Read-only: it never trades. Run with `python main.py analytics`.
@@ -83,7 +86,7 @@ friday/
   power.py              keep-PC-awake (Windows)
   autostart.py          Windows Run-key autostart
   appstate.py           app window state (last active, briefing timestamps)
-tests/test_friday.py    117 offline tests (engine, brokers, scheduler, analytics, CLI)
+tests/test_friday.py    145 offline tests (engine, brokers, scheduler, analytics, CLI, providers)
 ```
 
 ## Keyless commands
@@ -92,6 +95,8 @@ tests/test_friday.py    117 offline tests (engine, brokers, scheduler, analytics
     python main.py orders | sentiment | logs | agents | status | kill | unkill | resume | doctor
     python main.py reset | export | digest
 No API keys needed. `research` uses an offline scorer (optional GEMINI_API_KEY / ANTHROPIC_API_KEY for AI scoring).
+Optional providers (EODHD_API_KEY fallback prices, FINNHUB_API_KEY US news/analysts, FINBERT_ENABLED
+FinBERT sentiment) degrade to the built-in paths when unset or unavailable; `doctor` reports their status.
 `holidays` shows each market's next closures (holidays + weekends); `markets` shows live status and
 when each market next opens; `config` shows the effective limits/costs/FX from .env; `trades` lists
 recent closed trades with P&L; `orders` lists the order log (filled + rejected); `sentiment` lists

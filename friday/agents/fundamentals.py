@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from . import finnhub
+
 CACHE_HOURS = 24
 
 
@@ -117,16 +119,28 @@ def _fresh(ts, max_age_h: float) -> bool:
     return (datetime.now(timezone.utc) - dt).total_seconds() <= max_age_h * 3600
 
 
-def get_fundamentals(db, ticker: str, max_age_h: float = CACHE_HOURS) -> dict:
+def get_fundamentals(db, ticker: str, max_age_h: float = CACHE_HOURS, cfg=None) -> dict:
     """Cached fundamentals for a ticker, fetching when stale/missing.
 
     On fetch failure the stale snapshot (if any) is served instead of
     nothing, so a transient Yahoo outage does not blank the cache.
+    When cfg has a Finnhub key and Yahoo reported no analyst consensus,
+    the Finnhub recommendation trend fills it in (US tickers only);
+    enrichment happens on refresh, so existing cached snapshots pick it
+    up at their next daily refresh.
     """
     cached = db.get_state_json(_cache_key(ticker)) if db is not None else None
     if cached and _fresh(cached.get("ts"), max_age_h):
         return cached.get("info") or {}
     info = fetch_info(ticker)
+    finnhub_key = getattr(cfg, "finnhub_api_key", "") if cfg is not None else ""
+    if finnhub_key and info.get("recommendation") is None:
+        try:
+            rec = finnhub.recommendation(finnhub_key, ticker)
+        except Exception:
+            rec = None
+        if rec:
+            info = {**info, **rec}
     if info:
         if db is not None:
             db.set_state_json(_cache_key(ticker), {

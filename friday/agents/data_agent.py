@@ -14,13 +14,16 @@ from .news import yf_news
 
 class DataAgent:
     def __init__(self, db: DB, brokers, notifier: Notifier, watchlist: dict[Market, list[str]],
-                 log_every_s: float = 300.0, engine=None):
+                 log_every_s: float = 300.0, engine=None, fallback_fn=None):
         self.db = db
         self.brokers = brokers
         self.notifier = notifier
         self.watchlist = watchlist
         self.log_every_s = log_every_s
         self.engine = engine
+        # Optional (market, symbol) -> price fallback (e.g. EODHD) used only
+        # when Yahoo has no data for a symbol. None = Yahoo only, as before.
+        self.fallback_fn = fallback_fn
         self._last_log = 0.0
 
     def _price_for(self, market: Market, symbol: str) -> float | None:
@@ -80,6 +83,11 @@ class DataAgent:
             price = batch.get(tickers[sym])
             if price is None:
                 price = self._price_for(market, sym)
+            if price is None and self.fallback_fn is not None:
+                try:
+                    price = self.fallback_fn(market, sym)
+                except Exception:
+                    price = None
             if price is None:
                 if time.time() - self._last_log >= self.log_every_s:
                     self.notifier.send("info", f"{market.value} no price for: {sym}")
