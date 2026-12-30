@@ -98,8 +98,8 @@ class FridayApp:
                         font=(FONT, 9, "bold"), relief="flat", padding=(8, 5))
         style.map("Treeview", background=[("selected", "#2b3548")],
                   foreground=[("selected", TEXT)])
-        style.configure("Dark.VerticalScrollbar", background=PANEL2, troughcolor=PANEL,
-                        borderwidth=0, arrowcolor=MUTED)
+        style.configure("Vertical.TScrollbar", background=PANEL2, troughcolor=PANEL,
+                        arrowcolor=MUTED)
 
     # ----------------------------------------------------------------- header
 
@@ -168,7 +168,7 @@ class FridayApp:
             tree.heading(key, text=heading)
             tree.column(key, width=width, anchor=tk.W, stretch=True)
         scroll = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=tree.yview,
-                               style="Dark.VerticalScrollbar")
+                               style="Vertical.TScrollbar")
         tree.configure(yscrollcommand=scroll.set)
         tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
@@ -278,7 +278,7 @@ class FridayApp:
                            highlightthickness=1, highlightbackground=LINE,
                            padx=10, pady=8)
         scroll = ttk.Scrollbar(chat_frame, orient=tk.VERTICAL, command=self.log.yview,
-                               style="Dark.VerticalScrollbar")
+                               style="Vertical.TScrollbar")
         self.log.configure(yscrollcommand=scroll.set)
         self.log.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scroll.pack(side=tk.RIGHT, fill=tk.Y)

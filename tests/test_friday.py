@@ -482,6 +482,19 @@ def test_server_serves_live_dashboard(cfg, db, engine):
         srv.server_close()
 
 
+def test_app_scrollbar_uses_builtin_ttk_style():
+    """Regression (Windows crash): a custom ttk style like
+    'Dark.VerticalScrollbar' configured without a layout dies with
+    'Layout Vertical.Dark.VerticalScrollbar not found' when a Scrollbar
+    is created. The app must stick to the built-in Vertical.TScrollbar."""
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parent.parent / "friday" / "app.py").read_text(encoding="utf-8")
+    assert "Dark.VerticalScrollbar" not in src
+    assert 'style.configure("Vertical.TScrollbar"' in src
+    assert 'style="Vertical.TScrollbar"' in src
+
+
 def test_local_source_snapshot(cfg, db, engine):
     """The API snapshot must survive agent-state rows in the database."""
     from friday.api import LocalSource
