@@ -186,8 +186,8 @@ def cmd_news(cfg, db, notifier, engine):
 
 
 def cmd_research(cfg, db, notifier, engine):
-    agent = ResearchAgent.from_config(cfg, db, notifier)
-    print('Scoring mode:', 'AI + offline fallback' if agent.llm_fn else 'offline (no key needed)')
+    agent = ResearchAgent(cfg, db, notifier)
+    print('Scoring mode: offline (VADER, no key needed)')
     grand = {"bullish": 0, "bearish": 0, "neutral": 0}
     for m in Market:
         print(f"\n{m.value}")
@@ -209,7 +209,7 @@ def cmd_research(cfg, db, notifier, engine):
 
 def cmd_signals(cfg, db, notifier, engine):
     print("Running signal agent now on paper money (ignores market hours, for testing).")
-    research = ResearchAgent.from_config(cfg, db, notifier)
+    research = ResearchAgent(cfg, db, notifier)
     print("Refreshing sentiment first so the signals use fresh data...")
     for m in Market:
         research.run(m)

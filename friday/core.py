@@ -111,7 +111,7 @@ def _news_job(cfg, db, notifier, market: Market):
 
 
 def _research_job(cfg, db, notifier, market: Market):
-    agent = ResearchAgent.from_config(cfg, db, notifier)
+    agent = ResearchAgent(cfg, db, notifier)
 
     def fn():
         if not is_open(market):
