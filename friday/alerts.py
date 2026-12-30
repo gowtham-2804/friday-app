@@ -22,24 +22,27 @@ class EmailChannel:
         subject = f"FRIDAY {_LEVEL_ICON.get(level, '📢')} alert"
         body = f"{msg}\n\n(FRIDAY paper-trading alert, {level} level)"
         if self.background:
-            threading.Thread(target=self._send, args=(subject, body), daemon=True).start()
+            threading.Thread(target=self._send_quiet, args=(subject, body), daemon=True).start()
         else:
+            self._send(subject, body)  # foreground: let failures surface (alert-test)
+
+    def _send_quiet(self, subject: str, body: str) -> None:
+        # Background delivery must never take the trading run down; the event
+        # is already safely in the database. The Notifier also guards us.
+        try:
             self._send(subject, body)
+        except Exception:
+            pass
 
     def _send(self, subject: str, body: str) -> None:
-        try:
-            msg = MIMEText(body)
-            msg["Subject"] = subject
-            msg["From"] = self.user
-            msg["To"] = self.to
-            # app passwords only work over SSL on smtp.gmail.com:465
-            with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as s:
-                s.login(self.user, self.password)
-                s.sendmail(self.user, [self.to], msg.as_string())
-        except Exception:
-            # Delivery must never take the trading run down with it; the event
-            # is already safely in the database.
-            pass
+        msg = MIMEText(body)
+        msg["Subject"] = subject
+        msg["From"] = self.user
+        msg["To"] = self.to
+        # app passwords only work over SSL on smtp.gmail.com:465
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as s:
+            s.login(self.user, self.password)
+            s.sendmail(self.user, [self.to], msg.as_string())
 
 
 class DesktopChannel:
@@ -58,14 +61,17 @@ class DesktopChannel:
             return  # by default only critical alerts pop up
         text = f"FRIDAY {level}: {msg}"
         if self.background:
-            threading.Thread(target=self._popup, args=(text,), daemon=True).start()
+            threading.Thread(target=self._popup_quiet, args=(text,), daemon=True).start()
         else:
             self._popup(text)
 
-    def _popup(self, text: str) -> None:
+    def _popup_quiet(self, text: str) -> None:
         try:
-            import ctypes
-
-            ctypes.windll.user32.MessageBoxW(0, text, "FRIDAY", 0x40)  # MB_ICONINFORMATION
+            self._popup(text)
         except Exception:
             pass
+
+    def _popup(self, text: str) -> None:
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(0, text, "FRIDAY", 0x40)  # MB_ICONINFORMATION

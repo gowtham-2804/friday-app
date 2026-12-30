@@ -17,11 +17,11 @@ import threading
 from datetime import date, datetime, timedelta, timezone
 
 from .agents.data_agent import DataAgent
-from .agents.news import yf_news
+from .agents.news import _REGION, yf_news
 from .agents.research_agent import ResearchAgent
 from .agents.signal_agent import SignalAgent
 from .config import Config
-from .db import DB, now_iso
+from .db import DB, now_iso, today_utc
 from .digest import build_digest
 from .heartbeat import ping
 from .holidays import is_trading_day
@@ -36,7 +36,19 @@ from .watchlist import WATCHLIST, all_watch, yf_symbol
 
 def _recorder(db: DB, name: str):
     def _rec(meta: dict) -> None:
-        db.set_state_json(f"agent:{name}", meta)
+        # The scheduler reports per-run deltas (runs=1, errors=1/0); add them
+        # onto the previously persisted counters so the Agents tab and
+        # `python main.py agents` show true cumulative totals that also
+        # survive a restart, instead of resetting to 1 on every run.
+        key = f"agent:{name}"
+        prev = db.get_state_json(key) or {}
+        merged = dict(prev)
+        merged.update(meta)
+        merged["runs"] = int(prev.get("runs", 0)) + int(meta.get("runs", 0))
+        merged["errors"] = int(prev.get("errors", 0)) + int(meta.get("errors", 0))
+        if not meta.get("last_error"):
+            merged["last_error"] = prev.get("last_error", "")
+        db.set_state_json(key, merged)
 
     return _rec
 
@@ -81,7 +93,7 @@ def _news_job(cfg, db, notifier, market: Market):
         total = 0
         for sym in all_watch(cfg.watch_extra)[market]:
             try:
-                headlines = yf_news(yf_symbol(market, sym), count=5, region=market.value)
+                headlines = yf_news(yf_symbol(market, sym), count=5, region=_REGION.get(market.value, "US"))
             except Exception:
                 headlines = []
             top = [{"title": h["title"], "publisher": h["publisher"]} for h in headlines[:3]]
@@ -125,22 +137,23 @@ def _summary_job(cfg, db, notifier, engine, market: Market):
     def fn():
         if is_open(market):
             return "market still open"
-        day_key = f"summary:{market.value}:{date.today()}"
+        today = today_utc()
+        day_key = f"summary:{market.value}:{today}"
         if db.get_state(day_key):
             return "already summarised today"
-        db.set_state(day_key, "1")
         broker = engine.brokers.get(market)
-        lines = [f"{market.value} session summary — {date.today().isoformat()}"]
+        lines = [f"{market.value} session summary — {today.isoformat()}"]
         if broker is not None:
             positions = broker.get_positions()
             lines.append(f"  day P&L: {broker.day_pnl():+.2f}")
             for sym, p in positions.items():
                 lines.append(f"  open {sym} x{p.qty:g} @ {p.avg_price:.2f}")
-        trades = db.trades_on(str(date.today()))
+        trades = db.trades_on(str(today))
         if trades:
             for t in trades:
                 lines.append(f"  closed {t[3]} x{t[4]} P&L {t[7]:+.2f} ({t[8]})")
         notifier.send("info", "\n".join(lines), important=True)
+        db.set_state(day_key, "1")
         return "summary sent"
 
     return _market_job(f"{market.value}-summary", fn, 1800.0, db)
@@ -243,11 +256,11 @@ def _pnl_report_job(cfg, db, notifier, engine, market: Market):
 
     def fn():
         broker = engine.brokers.get(market)
-        realized = sum(float(t[7]) for t in db.trades_on(str(date.today()))
+        realized = sum(float(t[7]) for t in db.trades_on(str(today_utc()))
                        if t[2] == market.value)
         unreal = broker.day_pnl() if broker else 0.0
         day_pnl = realized + unreal
-        db.set_state_json(f"pnl:{market.value}:{date.today()}",
+        db.set_state_json(f"pnl:{market.value}:{today_utc()}",
                           {"realized": realized, "unrealized": unreal, "total": day_pnl})
         return f"day P&L {day_pnl:+.2f} (realized {realized:+.2f})"
 
@@ -295,7 +308,7 @@ def _risk_scan_job(cfg, db, notifier, engine, market: Market):
     def fn():
         max_pos, max_open, max_loss = cfg.limits_for(market.value)
         broker = engine.brokers.get(market)
-        realized = sum(float(t[7]) for t in db.trades_on(str(date.today()))
+        realized = sum(float(t[7]) for t in db.trades_on(str(today_utc()))
                        if t[2] == market.value)
         unreal = broker.day_pnl() if broker else 0.0
         day_pnl = realized + unreal
@@ -314,7 +327,7 @@ def _scoreboard_job(cfg, db, notifier, engine, market: Market):
     """Per-market FRIDAY-vs-hold scoreboard, written to the scoreboard table."""
 
     def fn():
-        today = str(date.today())
+        today = str(today_utc())
         prices_today = {r["symbol"]: r["price"] for r in db._query(
             "SELECT symbol, price FROM prices WHERE market=? AND substr(ts,1,10)=? "
             "AND id=(SELECT MAX(id) FROM prices p2 WHERE p2.market=prices.market "
@@ -334,9 +347,18 @@ def _scoreboard_job(cfg, db, notifier, engine, market: Market):
                 n += 1
         hold_pct = (hold / n * 100) if n else 0.0
         broker = engine.brokers.get(market)
-        day_pnl = broker.day_pnl() if broker else 0.0
-        base_value = max(abs(day_pnl) / 0.01, 1.0) if abs(day_pnl) > 0 else 1.0
-        friday_pct = (day_pnl / base_value * 100) if base_value else 0.0
+        unreal = broker.day_pnl() if broker else 0.0
+        realized = sum(float(t[7]) for t in db.trades_on(today)
+                       if t[2] == market.value)
+        day_pnl = realized + unreal
+        # FRIDAY's return as a percentage of the capital it is allowed to
+        # deploy in this market (max position value x max open positions,
+        # both native-currency limits) — comparable in spirit to the
+        # buy-and-hold % and, unlike a P&L-derived denominator, it does not
+        # collapse to a constant +/-1% whatever the day's result was.
+        max_pos, max_open, _max_loss = cfg.limits_for(market.value)
+        capital = max_pos * max_open
+        friday_pct = (day_pnl / capital * 100) if capital > 0 else 0.0
         db.record_scoreboard(today, market.value, friday_pct, hold_pct)
         return f"FRIDAY {friday_pct:+.1f}% vs hold {hold_pct:+.1f}%"
 
@@ -347,7 +369,7 @@ def _gap_report_job(cfg, db, notifier, engine, market: Market):
     """Was FRIDAY running? Trading-day coverage with price data over the last 7 days."""
 
     def fn():
-        today = date.today()
+        today = today_utc()
         week_ago = today - timedelta(days=7)
         rows = db._query(
             "SELECT DISTINCT substr(ts,1,10) AS d FROM prices WHERE market=? AND ts >= ?",
@@ -416,7 +438,7 @@ def _risk_monitor_job(cfg, db, notifier, engine):
 
 def _digest_job(cfg, db, notifier, engine):
     def fn():
-        if date.today().weekday() != 0:  # Mondays
+        if today_utc().weekday() != 0:  # Mondays
             return "not Monday"
         notifier.send("warn", build_digest(db, cfg, engine))
         return "digest sent"

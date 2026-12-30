@@ -288,12 +288,16 @@ function authHeaders(){
     || new URLSearchParams(location.search).get("token") || "";
   return t ? {Authorization: "Bearer " + t} : {};
 }
+let tokenAsked = false;
 async function poll(){
   try{
     const r = await fetch("/snapshot", {headers: authHeaders()});
     if(r.status === 401){
-      const t = prompt("This FRIDAY server needs its API token (FRIDAY_API_TOKEN):");
-      if(t){localStorage.setItem("friday_token", t); poll();}
+      if(!tokenAsked){  // ask once per page load, not every 5s poll
+        tokenAsked = true;
+        const t = prompt("This FRIDAY server needs its API token (FRIDAY_API_TOKEN):");
+        if(t){localStorage.setItem("friday_token", t); poll();}
+      }
       return;
     }
     if(!r.ok) return;

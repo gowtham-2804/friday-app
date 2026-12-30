@@ -37,7 +37,7 @@ def enable(app_dir: str) -> str:
     target = os.path.join(app_dir, "START_FRIDAY.bat")
     if not os.path.exists(target):
         raise FileNotFoundError(f"missing {target}")
-    r = _reg("add", _RUN_KEY, "/v", _NAME, "/t", "REG_SZ", "/d", target)
+    r = _reg("add", _RUN_KEY, "/v", _NAME, "/t", "REG_SZ", "/d", f'"{target}"')
     if r.returncode != 0:
         raise OSError(r.stderr.strip() or "registry error")
     return target

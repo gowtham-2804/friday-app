@@ -1,1 +1,4 @@
 sounddevice>=0.4.6
+# Optional speech-to-text for spoken commands (clap wake-up works without it):
+# offline Sphinx recognizer first, then Google's web speech API.
+SpeechRecognition>=3.10

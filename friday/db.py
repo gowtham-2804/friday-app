@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Iterable
 
 SCHEMA = """
@@ -42,6 +42,24 @@ CREATE TABLE IF NOT EXISTS state(
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _qty_value(qty) -> int | float:
+    """Store whole quantities as ints (unchanged display) and fractional
+    quantities (crypto) as floats instead of truncating them to 0."""
+    f = float(qty)
+    return int(f) if f.is_integer() else f
+
+
+def today_utc() -> date:
+    """Today's date in UTC — the single 'today' for every day-keyed query.
+
+    All timestamps stored by this module are UTC ISO strings (see now_iso),
+    and trades_on()/price queries match on substr(ts, 1, 10). Every caller
+    that needs "today" for such a query must use this helper, never the
+    local date.today(), or the two disagree around midnight local time.
+    """
+    return datetime.now(timezone.utc).date()
 
 
 class DB:
@@ -90,7 +108,7 @@ class DB:
         cur = self._exec(
             "INSERT INTO orders(ts, market, symbol, side, qty, price, stop_loss, status, reason,"
             " broker_order_id, source) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (now_iso(), str(market), symbol, side, int(qty), float(price),
+            (now_iso(), str(market), symbol, side, _qty_value(qty), float(price),
              float(stop_loss) if stop_loss is not None else None, status, reason,
              broker_order_id, source))
         return int(cur.lastrowid)
@@ -150,7 +168,7 @@ class DB:
                      pnl: float, reason: str) -> int:
         cur = self._exec(
             "INSERT INTO trades(ts, market, symbol, qty, entry, exit, pnl, reason) VALUES(?,?,?,?,?,?,?,?)",
-            (now_iso(), str(market), symbol, int(qty), float(entry), float(exit), float(pnl), reason))
+            (now_iso(), str(market), symbol, _qty_value(qty), float(entry), float(exit), float(pnl), reason))
         return int(cur.lastrowid)
 
     def all_trades(self) -> list[tuple]:

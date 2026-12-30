@@ -36,7 +36,7 @@ def _rule_equity(closes: pd.Series, sma: int, stop: float, cost: float) -> tuple
     for i in range(len(closes)):
         price = float(closes.iloc[i])
         if i >= sma:
-            sma_v = float(closes.iloc[max(0, i - sma):i + 1].mean())
+            sma_v = float(closes.iloc[max(0, i - sma + 1):i + 1].mean())
             if in_position and (price <= entry * (1 - stop) or price < sma_v):
                 equity.append(equity[-1] * (1 + (price / entry - 1) - cost))
                 in_position = False
@@ -68,6 +68,8 @@ def lab(data: dict[str, pd.DataFrame], cost_fn) -> list[dict]:
                 continue
             split = int(len(closes) * 0.6)
             train_c, test_c = closes.iloc[:split], closes.iloc[split:]
+            if len(train_c) < sma + 5 or len(test_c) < sma + 5:
+                continue
             bh_tr = float(train_c.iloc[-1] / train_c.iloc[0] - 1) * 100
             bh_te = float(test_c.iloc[-1] / test_c.iloc[0] - 1) * 100
             train_rets.append(_period_return(train_c, sma, stop, cost))

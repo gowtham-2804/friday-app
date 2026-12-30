@@ -5,14 +5,14 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 from .config import Config
-from .db import DB
+from .db import DB, today_utc
 from .holidays import is_trading_day
 from .models import Market
 from .sentiment_check import analyse, observations
 
 
 def build_digest(db: DB, cfg: Config, engine) -> str:
-    today = date.today()
+    today = today_utc()
     week_ago = today - timedelta(days=7)
     lines = [f"FRIDAY weekly report: week to {today.strftime('%d %b')}", ""]
 

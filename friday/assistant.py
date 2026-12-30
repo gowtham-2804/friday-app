@@ -47,7 +47,7 @@ class Assistant:
             except Exception as e:
                 return f"Briefing failed: {e}"
 
-        if "agents" in low:
+        if "agent" in low:  # "agents", "analysis agent", ...
             snap = self._safe_snapshot()
             if snap is None:
                 return "The trading core is not reachable right now."

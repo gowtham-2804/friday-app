@@ -8,7 +8,7 @@ import sys
 from friday.brokers.alpaca import AlpacaPaperBroker
 from friday.brokers.paper import PaperBroker
 from friday.config import load_config
-from friday.db import DB
+from friday.db import DB, today_utc
 from friday.engine import Engine
 from friday.models import Market, OrderIntent, Side
 from friday import autostart
@@ -35,6 +35,13 @@ from friday.agents.signal_agent import SignalAgent, backtest, robust, sweep, yf_
 from friday.watchlist import WATCHLIST, all_watch, yf_symbol
 
 
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name) or default)
+    except ValueError:
+        return float(default)
+
+
 def build():
     cfg = load_config()
     if not cfg.paper_trading:
@@ -48,10 +55,10 @@ def build():
     if sys.platform == "win32" and cfg.desktop_alert_level != "off":
         channels.append(DesktopChannel(cfg.desktop_alert_level))
     notifier = Notifier(db, channels)
-    brokers = {Market.IN: PaperBroker("in-sim", db, "Asia/Kolkata"),
-               Market.US: PaperBroker("us-sim", db, "America/New_York"),
-               Market.CRYPTO: PaperBroker("crypto-sim", db, "UTC"),
-               Market.UK: PaperBroker("uk-sim", db, "Europe/London")}
+    brokers = {Market.IN: PaperBroker("in-sim", db, "Asia/Kolkata", market=Market.IN),
+               Market.US: PaperBroker("us-sim", db, "America/New_York", market=Market.US),
+               Market.CRYPTO: PaperBroker("crypto-sim", db, "UTC", market=Market.CRYPTO),
+               Market.UK: PaperBroker("uk-sim", db, "Europe/London", market=Market.UK)}
     if cfg.use_alpaca and cfg.alpaca_key:
         brokers[Market.US] = AlpacaPaperBroker(cfg.alpaca_key, cfg.alpaca_secret)
     return cfg, db, notifier, Engine(cfg, db, brokers, notifier)
@@ -98,14 +105,22 @@ def cmd_serve(cfg, db, notifier, engine):
     """Headless 24/7 mode for a server: the trading core plus the API the laptop app connects to."""
     import signal
     token = os.getenv("FRIDAY_API_TOKEN", "")
-    host, port = os.getenv("FRIDAY_API_HOST", "127.0.0.1"), int(os.getenv("FRIDAY_API_PORT", "8765"))
+    host = os.getenv("FRIDAY_API_HOST", "127.0.0.1")
+    try:
+        port = int(os.getenv("FRIDAY_API_PORT", "8765"))
+    except ValueError:
+        print("FRIDAY_API_PORT must be a number (see .env.example).")
+        return
     core = start_core(cfg, db, notifier, engine)
     if core is None:
-        print("FRIDAY is already running here."); return
+        print("FRIDAY is already running here.")
+        return
     try:
         server = make_server(cfg, db, engine, host, port, token)
     except ValueError as e:
-        core.shutdown(); print("Cannot start the API:", e); return
+        core.shutdown()
+        print("Cannot start the API:", e)
+        return
     serve_in_thread(server)
     print(f"FRIDAY server running (paper mode). API on {host}:{port}. Stop with Ctrl + C or `systemctl stop friday`.")
     print(f"Browser dashboard (live): http://{host}:{port}/ — open it in any browser on the network.")
@@ -120,29 +135,32 @@ def cmd_serve(cfg, db, notifier, engine):
 
 def cmd_demo(cfg, db, notifier, engine):
     # Demo runs in a throwaway in-memory world so it never touches your real paper positions.
-    db = DB(":memory:"); notifier = Notifier(db)
-    engine = Engine(cfg, db, {Market.IN: PaperBroker("demo-in", db),
-                              Market.US: PaperBroker("demo-us", db)}, notifier)
-    I = lambda m, sym, side, q, p, sl=None: OrderIntent(m, sym, side, q, p, sl, reason="demo")
+    db = DB(":memory:")
+    notifier = Notifier(db)
+    engine = Engine(cfg, db, {Market.IN: PaperBroker("demo-in", db, market=Market.IN),
+                              Market.US: PaperBroker("demo-us", db, market=Market.US)}, notifier)
+
+    def demo_intent(m, sym, side, q, p, sl=None):
+        return OrderIntent(m, sym, side, q, p, sl, reason="demo")
     print("Both markets are checked by the same risk engine:\n")
     tests = [
-        ("IN buy within limits", I(Market.IN, "RELIANCE", Side.BUY, 5, 2900, 2800)),
-        ("US buy within limits", I(Market.US, "AAPL", Side.BUY, 2, 230, 222)),
-        ("IN buy WITHOUT stop-loss", I(Market.IN, "TCS", Side.BUY, 1, 4000)),
-        ("US buy too large", I(Market.US, "MSFT", Side.BUY, 10, 420, 400)),
+        ("IN buy within limits", demo_intent(Market.IN, "RELIANCE", Side.BUY, 5, 2900, 2800)),
+        ("US buy within limits", demo_intent(Market.US, "AAPL", Side.BUY, 2, 230, 222)),
+        ("IN buy WITHOUT stop-loss", demo_intent(Market.IN, "TCS", Side.BUY, 1, 4000)),
+        ("US buy too large", demo_intent(Market.US, "MSFT", Side.BUY, 10, 420, 400)),
     ]
     for label, intent in tests:
         d = engine.submit(intent)
         print(f"{label:28} -> {'APPROVED' if d.approved else 'REJECTED: ' + d.reason}")
     engine.set_kill(True)
-    d = engine.submit(I(Market.IN, "INFY", Side.BUY, 5, 1500, 1450))
+    d = engine.submit(demo_intent(Market.IN, "INFY", Side.BUY, 5, 1500, 1450))
     print(f"{'buy while kill switch ON':28} -> {'APPROVED' if d.approved else 'REJECTED: ' + d.reason}")
     engine.set_kill(False)
 
     # Daily-loss halt: the held RELIANCE position drops sharply, pushing the
     # market's day P&L past its loss limit, so the next buy must be halted.
     db.record_prices("IN", {"RELIANCE": 2000.0})  # 2900 -> 2000 = big unrealised loss
-    d = engine.submit(I(Market.IN, "TCS", Side.BUY, 5, 4000, 3900))
+    d = engine.submit(demo_intent(Market.IN, "TCS", Side.BUY, 5, 4000, 3900))
     print(f"{'buy after day loss limit hit':28} -> {'APPROVED' if d.approved else 'REJECTED: ' + d.reason}")
     print(f"{'  (engine halted: ' + str(engine.halted) + ')':28}")
     engine.resume()
@@ -276,7 +294,8 @@ def cmd_sweep(cfg, db, notifier, engine):
                 pass
     rows = sweep(data, cost_fn=lambda k: cfg.cost_for(k.split(":")[0]))
     if not rows:
-        print("Not enough data."); return
+        print("Not enough data.")
+        return
     print(f"Assumed round-trip costs: India {cfg.cost_in_pct*100:.2f}%, US {cfg.cost_us_pct*100:.2f}%, "
           f"crypto {cfg.cost_crypto_pct*100:.2f}% (edit in .env)\n")
     print(f"{'avg':>4} {'stop':>5} | {'TRAIN strat':>11} {'buy&hold':>9} | {'TEST strat':>10} {'buy&hold':>9} | trades | beats both?")
@@ -390,7 +409,7 @@ def cmd_trades(cfg, db, notifier, engine):
     if not rows:
         print("  (none yet)")
         return
-    wins = sum(1 for r in rows if float(r[6]) > 0)
+    wins = sum(1 for r in rows if float(r[7]) > 0)
     print(f"  {len(rows)} shown, {wins} winners")
     print()
     for r in rows:
@@ -491,7 +510,7 @@ def cmd_logs(cfg, db, notifier, engine):
     for r in rows:
         # row: id, ts, level, msg
         when = str(r[1])[5:16].replace("T", " ")
-        print(f"  {when}  {r[2]:8} {str(r[3]).splitlines()[0][:100]}")
+        print(f"  {when}  {r[2]:8} {(str(r[3]).splitlines() or [''])[0][:100]}")
 
 
 def cmd_agents(cfg, db, notifier, engine):
@@ -528,7 +547,7 @@ def cmd_agents(cfg, db, notifier, engine):
 def cmd_scoreboard(cfg, db, notifier, engine):
     """Show the FRIDAY-vs-buy&hold scoreboard recorded by the scoreboard agent."""
     rows = db.scoreboard_rows(days=30)
-    print("FRIDAY scoreboard (FRIDAY P&L vs equal-weight buy&hold)")
+    print("FRIDAY scoreboard (FRIDAY % of deployable capital vs equal-weight buy&hold)")
     print("=" * 52)
     if not rows:
         print("  (no scoreboard rows yet — the scoreboard agent runs hourly during sessions)")
@@ -571,7 +590,8 @@ def cmd_lab(cfg, db, notifier, engine):
                 pass
     rows = lab(data, cost_fn=lambda k: cfg.cost_for(k.split(":")[0]))
     if not rows or rows[0]["stocks"] == 0:
-        print("Not enough data."); return
+        print("Not enough data.")
+        return
     print(f"{'rule':<42}|{'TRAIN rule':>11}{'hold':>7} |{'TEST rule':>10}{'hold':>7} |{'TEST drawdown rule/hold':>25} |{'trades':>7} | beats both?")
     for r in sorted(rows, key=lambda r: -r["train"]):
         print(f"{r['name']:<42}|{r['train']:>+10.0f}%{r['train_bh']:>+6.0f}% |{r['test']:>+9.0f}%{r['test_bh']:>+6.0f}% |"
@@ -634,7 +654,7 @@ def cmd_autostart(action: str) -> int:
             print("Autostart ON. FRIDAY will start (minimised) every time you log in to Windows.")
             print("File:", autostart.enable(os.path.dirname(os.path.abspath(__file__))))
             print("It restarts itself if it crashes. Turn off with: python main.py autostart off")
-        except FileNotFoundError as e:
+        except OSError as e:
             print("Could not enable:", e)
             return 1
     elif action == "off":
@@ -689,9 +709,9 @@ def cmd_app(cfg, db, notifier, engine):
     events = queue.Queue()
     voice = None
     if os.getenv("FRIDAY_VOICE", "on").lower() != "off":
-        voice = VoiceManager(events, voice_phrases(), sensitivity=float(os.getenv("CLAP_SENSITIVITY", "1.0")),
-                             device=os.getenv("CLAP_DEVICE", "").strip() or None, min_conf=float(os.getenv("VOICE_MIN_CONFIDENCE", "0.5")),
-                             wake_conf=float(os.getenv("VOICE_WAKE_CONFIDENCE", "0.6")), min_crest=float(os.getenv("CLAP_MIN_CREST", "4.0")))
+        voice = VoiceManager(events, voice_phrases(), sensitivity=_env_float("CLAP_SENSITIVITY", 1.0),
+                             device=os.getenv("CLAP_DEVICE", "").strip() or None, min_conf=_env_float("VOICE_MIN_CONFIDENCE", 0.5),
+                             wake_conf=_env_float("VOICE_WAKE_CONFIDENCE", 0.6), min_crest=_env_float("CLAP_MIN_CREST", 4.0))
 
     def on_quit():
         ui_lock.release()
@@ -801,15 +821,14 @@ def cmd_status(cfg, db, notifier, engine):
     print("\nRecent alerts:")
     for e in db.recent("events", 6):
         if e[2] in ("warn", "critical"):
-            print(f"  {str(e[1])[5:16].replace('T', ' ')}  {e[2]:8} {str(e[3]).splitlines()[0][:90]}")
+            print(f"  {str(e[1])[5:16].replace('T', ' ')}  {e[2]:8} {(str(e[3]).splitlines() or [''])[0][:90]}")
 
 
 def cmd_holidays(cfg, db, notifier, engine):
     """Show each market's next closures (holidays + weekends) and today's status."""
-    from datetime import date
     print("FRIDAY market calendars")
     print("=" * 40)
-    today = date.today()
+    today = today_utc()
     for m in Market:
         print(f"\n{m.value} — today: {describe(m, today)}")
         closures = next_closures(m, today, 5)

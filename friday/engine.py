@@ -7,10 +7,9 @@ trades, per-market and global daily loss limits, kill switch and risk halt.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
 
 from .config import Config
-from .db import DB
+from .db import DB, today_utc
 from .models import Market, OrderIntent, Side
 from .notify import Notifier
 
@@ -54,7 +53,7 @@ class Engine:
 
     def _realized_today(self, market: Market) -> float:
         total = 0.0
-        for t in self.db.trades_on(str(date.today())):
+        for t in self.db.trades_on(str(today_utc())):
             if t[2] == market.value:
                 total += float(t[7])
         return total
@@ -90,12 +89,11 @@ class Engine:
         if broker is None:
             return self._reject(intent, f"no broker for market {market.value}")
 
-        if self.kill_switch:
-            return self._reject(intent, "kill switch is ON")
-        if self.halted:
-            return self._reject(intent, "risk halt is active (use resume)")
-
         if intent.side == Side.BUY:
+            if self.kill_switch:
+                return self._reject(intent, "kill switch is ON")
+            if self.halted:
+                return self._reject(intent, "risk halt is active (use resume)")
             return self._handle_buy(intent, broker)
         return self._handle_sell(intent, broker)
 
@@ -108,11 +106,15 @@ class Engine:
     def _handle_buy(self, intent: OrderIntent, broker) -> Decision:
         cfg = self.cfg
 
-        if intent.stop_loss is None or intent.stop_loss <= 0:
-            return self._reject(intent, "stop-loss is mandatory")
-
         if intent.price <= 0:
             return self._reject(intent, "price must be positive")
+        if intent.qty <= 0:
+            return self._reject(intent, "qty must be positive")
+
+        if intent.stop_loss is None or intent.stop_loss <= 0:
+            return self._reject(intent, "stop-loss is mandatory")
+        if intent.stop_loss >= intent.price:
+            return self._reject(intent, "stop-loss must be below the buy price")
 
         max_stop_pct = cfg.stop_loss_max_pct
         if (intent.price - intent.stop_loss) / intent.price > max_stop_pct:
@@ -147,8 +149,14 @@ class Engine:
                 f"{cfg.global_daily_loss_inr:,.0f} INR limit. No new buys until you run: python main.py resume")
             return self._reject(intent, "global daily loss limit reached")
 
-        oid = broker.buy(intent.symbol, intent.qty, intent.price)
-        broker.set_stop(intent.symbol, intent.stop_loss)
+        try:
+            oid = broker.buy(intent.symbol, intent.qty, intent.price)
+        except Exception as e:
+            return self._reject(intent, f"broker buy failed: {type(e).__name__}: {e}")
+        try:
+            broker.set_stop(intent.symbol, intent.stop_loss)
+        except Exception as e:  # filled but unprotected: keep the fill, shout loudly
+            self.db.log("warn", f"stop-loss for {intent.symbol} could not be set after buy: {e}")
         oid_local = self.db.record_order(intent.market.value, intent.symbol, intent.side.value,
                                          intent.qty, intent.price, intent.stop_loss,
                                          "filled", intent.reason, oid, intent.source)
@@ -158,6 +166,10 @@ class Engine:
         return Decision(True, intent.reason, order_id=oid_local, filled_price=intent.price)
 
     def _handle_sell(self, intent: OrderIntent, broker) -> Decision:
+        if intent.qty <= 0:
+            return self._reject(intent, "qty must be positive")
+        if intent.price <= 0:
+            return self._reject(intent, "price must be positive")
         positions = broker.get_positions()
         pos = positions.get(intent.symbol)
         if pos is None or pos.qty <= 0:
@@ -165,7 +177,10 @@ class Engine:
         if intent.qty > pos.qty:
             return self._reject(intent, f"qty above position ({intent.qty} > {pos.qty:g})")
 
-        oid = broker.sell(intent.symbol, intent.qty, intent.price)
+        try:
+            oid = broker.sell(intent.symbol, intent.qty, intent.price)
+        except Exception as e:
+            return self._reject(intent, f"broker sell failed: {type(e).__name__}: {e}")
         pnl = intent.qty * (intent.price - pos.avg_price)
         self.db.record_trade(intent.market.value, intent.symbol, intent.qty,
                              pos.avg_price, intent.price, pnl, intent.reason)

@@ -8,10 +8,10 @@ the engine and brokers own the money; this module only reads.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 
 from .config import Config
-from .db import DB
+from .db import DB, today_utc
 from .models import Market
 
 
@@ -59,7 +59,7 @@ def portfolio_snapshot(cfg: Config, db: DB, engine) -> dict:
 
 def trade_journal(cfg: Config, db: DB, since_days: int = 30) -> dict:
     """Closed-trade stats over the last `since_days` days, per symbol and overall."""
-    since = (date.today() - timedelta(days=since_days)).isoformat()
+    since = (today_utc() - timedelta(days=since_days)).isoformat()
     # The trades table only holds closed round-trips (pnl exists only on exit).
     rows = db._query(
         "SELECT market, symbol, qty, exit, pnl, reason, ts FROM trades "
@@ -122,14 +122,24 @@ def performance_vs_hold(cfg: Config, db: DB, engine, days: int = 30) -> list[dic
     window (start-of-window close to the last stored close), scaled to the
     paper capital FRIDAY is running with for that market.
     """
-    since = (date.today() - timedelta(days=days)).isoformat()
+    since = (today_utc() - timedelta(days=days)).isoformat()
     out = []
     for m in Market:
         broker = engine.brokers.get(m)
-        friday_pnl = broker.day_pnl() if broker else 0.0
+        unreal = broker.day_pnl() if broker else 0.0
+        realized_rows = db._query(
+            "SELECT COALESCE(SUM(pnl), 0) AS pnl FROM trades "
+            "WHERE market=? AND substr(ts,1,10) >= ?", (m.value, since))
+        realized = float(realized_rows[0]["pnl"]) if realized_rows else 0.0
+        friday_pnl = realized + unreal
         rows = db._query(
-            "SELECT symbol, MAX(CASE WHEN substr(ts,1,10)=? THEN price END) AS first, "
-            "MAX(price) AS last FROM prices WHERE market=? AND ts >= ? "
+            "SELECT symbol, "
+            "(SELECT price FROM prices p2 WHERE p2.market=prices.market "
+            "AND p2.symbol=prices.symbol AND substr(p2.ts,1,10) >= ? "
+            "ORDER BY p2.id ASC LIMIT 1) AS first, "
+            "(SELECT price FROM prices p2 WHERE p2.market=prices.market "
+            "AND p2.symbol=prices.symbol ORDER BY p2.id DESC LIMIT 1) AS last "
+            "FROM prices WHERE market=? AND substr(ts,1,10) >= ? "
             "GROUP BY symbol", (since, m.value, since))
         moves = [(r["last"] - r["first"]) / r["first"] for r in rows
                  if r["first"] and r["last"] and r["first"] > 0]
@@ -147,7 +157,7 @@ def risk_summary(cfg: Config, db: DB, engine) -> list[dict]:
         broker = engine.brokers.get(m)
         positions = broker.get_positions() if broker else {}
         value = sum(p.cost() for p in positions.values())
-        realized = sum(float(t[7]) for t in db.trades_on(str(date.today()))
+        realized = sum(float(t[7]) for t in db.trades_on(str(today_utc()))
                        if t[2] == m.value)
         unreal = broker.day_pnl() if broker else 0.0
         day_pnl = realized + unreal
