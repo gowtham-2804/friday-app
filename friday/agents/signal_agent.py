@@ -16,6 +16,7 @@ from ..db import DB, today_utc
 from ..engine import Engine
 from ..models import Market, OrderIntent, Side
 from ..watchlist import WATCHLIST, yf_symbol
+from .fundamentals import cached_fundamentals, quality_reasons
 
 TREND_AVG_DAYS = 20
 
@@ -103,6 +104,12 @@ class SignalAgent:
             return {"symbol": sym, "action": "hold", "executed": False,
                     "reason": "no fresh sentiment"}
         if sentiment >= self.cfg.signal_buy_sentiment and price > sma_long:
+            if self.cfg.fundamentals_gate:
+                info = cached_fundamentals(self.db, yf_symbol(market, sym))
+                fails = quality_reasons(info, self.cfg)
+                if fails:
+                    return {"symbol": sym, "action": "hold", "executed": False,
+                            "reason": f"fundamental quality filter: {'; '.join(fails)}"}
             max_pos_value = self.cfg.limits_for(market.value)[0]
             # Aim for the largest qty whose value fits the per-position
             # limit (the engine caps held+new value per symbol at it).

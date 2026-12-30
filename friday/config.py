@@ -79,6 +79,14 @@ class Config:
     signal_sma_days: int = 100
     signal_min_headlines: int = 3
 
+    # research fundamentals: analyst-rating blend + quality gate (Yahoo)
+    analyst_weight: float = 0.3
+    analyst_min_opinions: int = 3
+    fundamentals_gate: bool = True
+    fund_max_pe: float = 40.0
+    fund_min_roe: float = 0.05
+    fund_max_debt_equity: float = 2.0
+
     # round-trip costs (fraction of position value per buy+sell)
     cost_in_pct: float = 0.0025
     cost_us_pct: float = 0.001
@@ -161,6 +169,12 @@ def load_config(path: str = ".env") -> Config:
         signal_buy_sentiment=_f(g("SIGNAL_BUY_SENTIMENT"), 0.4),
         signal_sma_days=_i(g("SIGNAL_SMA_DAYS"), 100),
         signal_min_headlines=_i(g("SIGNAL_MIN_HEADLINES"), 3),
+        analyst_weight=_f(g("ANALYST_WEIGHT"), 0.3),
+        analyst_min_opinions=_i(g("ANALYST_MIN_OPINIONS"), 3),
+        fundamentals_gate=_b(g("FUNDAMENTALS_GATE"), True),
+        fund_max_pe=_f(g("FUND_MAX_PE"), 40.0),
+        fund_min_roe=_f(g("FUND_MIN_ROE"), 0.05),
+        fund_max_debt_equity=_f(g("FUND_MAX_DEBT_EQUITY"), 2.0),
         cost_in_pct=_f(g("COST_IN_PCT"), 0.0025),
         cost_us_pct=_f(g("COST_US_PCT"), 0.001),
         cost_crypto_pct=_f(g("COST_CRYPTO_PCT"), 0.002),
