@@ -295,18 +295,27 @@ def _position_audit_job(cfg, db, notifier, engine, market: Market):
 
 
 def _news_pulse_job(cfg, db, notifier, market: Market):
-    """Top headlines digest: logs the freshest headlines for the market's core symbols."""
+    """Top headlines digest: alerts only when the freshest set changes.
+
+    Reads the headlines the news agent stores every 5 min (no extra Yahoo
+    calls of its own) and dedupes against the last pulse sent — at the
+    5-min cadence re-sending the same pulse every run spammed alerts.
+    """
 
     def fn():
         headlines = []
         for sym in WATCHLIST.get(market, [])[:3]:
-            try:
-                headlines += yf_news(yf_symbol(market, sym), count=2, region=_REGION.get(market.value, "US"))
-            except Exception:
-                continue
+            stored = db.get_state_json(f"news:{market.value}:{sym}") or []
+            headlines += [h for h in stored if isinstance(h, dict) and h.get("title")]
         if not headlines:
             return "no headlines"
-        top = "\n".join(f"- {h['title']} ({h['publisher']})" for h in headlines[:5])
+        top_titles = [h["title"] for h in headlines[:5]]
+        key = f"news-pulse:{market.value}"
+        if db.get_state_json(key) == top_titles:
+            return f"{len(headlines)} headlines (unchanged)"
+        db.set_state_json(key, top_titles)
+        top = "\n".join(f"- {h['title']} ({h.get('publisher', 'yahoo')})"
+                        for h in headlines[:5])
         notifier.send("info", f"{market.value} news pulse:\n{top}")
         return f"{len(headlines)} headlines"
 
@@ -449,9 +458,14 @@ def _risk_monitor_job(cfg, db, notifier, engine):
 
 def _digest_job(cfg, db, notifier, engine):
     def fn():
-        if today_utc().weekday() != 0:  # Mondays
+        today = today_utc()
+        if today.weekday() != 0:  # Mondays
             return "not Monday"
+        day_key = f"weekly-digest:{today}"
+        if db.get_state(day_key):
+            return "already sent today"
         notifier.send("warn", build_digest(db, cfg, engine))
+        db.set_state(day_key, "1")
         return "digest sent"
 
     return _market_job("weekly-digest", fn, 86400.0, db)

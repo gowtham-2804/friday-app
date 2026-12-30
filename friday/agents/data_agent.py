@@ -37,10 +37,49 @@ class DataAgent:
         except Exception:
             return None
 
+    def _download_prices(self, tickers: list[str]) -> dict[str, float]:
+        """One batched Yahoo download for the whole market.
+
+        At the 60s scan cadence, 32 per-symbol history calls per market
+        were unsustainable (throttling/block risk); a single download
+        with threads fetches the same closes in one request set. Any
+        ticker missing from the batch falls back to _price_for in run().
+        """
+        if not tickers:
+            return {}
+        try:
+            data = yf.download(tickers, period="5d", group_by="ticker",
+                               threads=True, progress=False)
+        except Exception:
+            return {}
+        if data is None or len(data) == 0:
+            return {}
+        out: dict[str, float] = {}
+        multi = getattr(data.columns, "nlevels", 1) > 1
+        for t in tickers:
+            try:
+                if multi and t in data.columns.get_level_values(0):
+                    close = data[t]["Close"]
+                else:
+                    close = data["Close"]
+                vals = close.dropna()
+                if len(vals):
+                    price = float(vals.iloc[-1])
+                    if price > 0:
+                        out[t] = price
+            except Exception:
+                continue
+        return out
+
     def run(self, market: Market) -> dict[str, float]:
+        symbols = self.watchlist.get(market, [])
+        tickers = {sym: _yf_ticker(market, sym) for sym in symbols}
+        batch = self._download_prices(list(tickers.values()))
         got: dict[str, float] = {}
-        for sym in self.watchlist.get(market, []):
-            price = self._price_for(market, sym)
+        for sym in symbols:
+            price = batch.get(tickers[sym])
+            if price is None:
+                price = self._price_for(market, sym)
             if price is None:
                 if time.time() - self._last_log >= self.log_every_s:
                     self.notifier.send("info", f"{market.value} no price for: {sym}")

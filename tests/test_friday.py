@@ -1652,7 +1652,9 @@ def test_research_records_sentiment_from_stored_news(cfg, db, monkeypatch):
     """With no fresh direct fetch, research scores the headlines the news
     agent stored (every 30 min) instead of recording nothing."""
     import friday.agents.research_agent as ra
-    monkeypatch.setattr(ra, "yf_news", lambda *a, **k: [])
+    fetched = []
+    monkeypatch.setattr(ra, "yf_news",
+                        lambda *a, **k: fetched.append(a[0] if a else None) or [])
     db.set_state_json("news:IN:RELIANCE", [
         {"title": "Record profit surge as company beats earnings estimates strongly",
          "publisher": "Reuters"},
@@ -1666,6 +1668,9 @@ def test_research_records_sentiment_from_stored_news(cfg, db, monkeypatch):
     assert res["RELIANCE"]["n_headlines"] == 3
     rows = db._query("SELECT score FROM sentiment WHERE market='IN' AND symbol='RELIANCE'")
     assert rows and float(rows[0]["score"]) > 0.3
+    # Stored headlines were sufficient, so research must not have spent a
+    # second Yahoo fetch on RELIANCE (the news agent already fetched them).
+    assert "RELIANCE.NS" not in fetched
 
 
 def test_signal_agent_buys_on_fresh_bullish_sentiment_and_uptrend(cfg, db, engine, monkeypatch):
@@ -1775,3 +1780,64 @@ def test_signal_agent_buys_fractional_crypto_within_limit(cfg, db, engine, monke
     assert pos is not None and 0 < pos.qty < 1
     assert pos.qty * pos.avg_price <= 100.0
     assert 0 < broker.stops.get("BTC", 0) < pos.avg_price
+
+
+def test_news_pulse_uses_stored_headlines_and_dedupes(cfg, db):
+    """News pulse reads stored headlines (no own Yahoo fetch) and alerts
+    only when the top set changes — at the 5-min cadence, re-sending the
+    same pulse every run spammed an alert per market every 5 minutes."""
+    from friday.core import _news_pulse_job
+    n = StubNotifier(db)
+    for sym in ("RELIANCE", "TCS", "INFY"):
+        db.set_state_json(f"news:IN:{sym}",
+                          [{"title": f"{sym} headline one", "publisher": "Reuters"}])
+    job = _news_pulse_job(cfg, db, n, Market.IN)
+    assert "3 headlines" in job.fn()
+    assert len(n.messages) == 1
+    assert job.fn().endswith("(unchanged)")
+    assert len(n.messages) == 1
+    db.set_state_json("news:IN:RELIANCE",
+                      [{"title": "RELIANCE BREAKING headline", "publisher": "Reuters"}])
+    assert "3 headlines" in job.fn()
+    assert len(n.messages) == 2
+
+
+def test_data_agent_batch_download_and_fallback(cfg, db, monkeypatch):
+    """One batched yf.download per market run (not 32 history calls);
+    tickers missing from the batch fall back to the per-symbol fetch."""
+    import friday.agents.data_agent as da
+    idx = pd.date_range("2026-12-28", periods=3, freq="D")
+    cols = pd.MultiIndex.from_product([["RELIANCE.NS", "TCS.NS"],
+                                       ["Open", "Close", "Volume"]])
+    frame = pd.DataFrame(
+        [[2490.0, 2500.5, 100, 3890.0, 3900.25, 100]] * 3, index=idx, columns=cols)
+
+    def fake_download(tickers, **kw):
+        assert kw.get("group_by") == "ticker"
+        return frame
+
+    monkeypatch.setattr(da.yf, "download", fake_download)
+    agent = da.DataAgent(db, {}, StubNotifier(db),
+                         watchlist={Market.IN: ["RELIANCE", "TCS"]})
+    got = agent.run(Market.IN)
+    assert got == {"RELIANCE": 2500.5, "TCS": 3900.25}
+    assert db.last_prices("IN") == {"RELIANCE": 2500.5, "TCS": 3900.25}
+
+    def boom(*a, **k):
+        raise RuntimeError("yahoo down")
+
+    monkeypatch.setattr(da.yf, "download", boom)
+    monkeypatch.setattr(da.DataAgent, "_price_for", lambda self, m, s: 111.0)
+    assert agent.run(Market.IN) == {"RELIANCE": 111.0, "TCS": 111.0}
+
+
+def test_weekly_digest_sent_once_per_monday(cfg, db, engine, monkeypatch):
+    from datetime import date
+
+    import friday.core as core
+    monkeypatch.setattr(core, "today_utc", lambda: date(2026, 12, 28))  # a Monday
+    n = StubNotifier(db)
+    job = core._digest_job(cfg, db, n, engine)
+    assert job.fn() == "digest sent"
+    assert job.fn() == "already sent today"
+    assert len(n.messages) == 1

@@ -105,19 +105,24 @@ class ResearchAgent:
         watch = all_watch(self.cfg.watch_extra)[market]
         results: dict[str, dict] = {}
         for sym in watch:
-            try:
-                headlines = yf_news(_ticker(market, sym), count=8, region=_REGION.get(market.value, "US"))
-            except Exception:
-                headlines = []
-            max_age = self.cfg.research_max_age_min
-            fresh = [h for h in headlines
-                     if h.get("age_min") is None or h["age_min"] <= max_age]
-            if not fresh:
-                # Fall back to the latest headlines the news agent stored
-                # (refreshed every 30 min) when this fetch serves nothing
-                # fresh, instead of scoring nothing at all.
-                stored = self.db.get_state_json(f"news:{market.value}:{sym}") or []
-                fresh = [h for h in stored if isinstance(h, dict) and h.get("title")]
+            # Prefer the headlines the news agent stored on its last pass
+            # (refreshed every 5 min) — no second Yahoo fetch per symbol.
+            # Fetch directly only when storage has too few, and fall back
+            # to storage when the direct fetch has nothing fresh.
+            stored = self.db.get_state_json(f"news:{market.value}:{sym}") or []
+            stored = [h for h in stored if isinstance(h, dict) and h.get("title")]
+            if len(stored) >= self.cfg.signal_min_headlines:
+                fresh = stored
+            else:
+                try:
+                    headlines = yf_news(_ticker(market, sym), count=8, region=_REGION.get(market.value, "US"))
+                except Exception:
+                    headlines = []
+                max_age = self.cfg.research_max_age_min
+                fresh = [h for h in headlines
+                         if h.get("age_min") is None or h["age_min"] <= max_age]
+                if not fresh:
+                    fresh = stored
             if not fresh:
                 results[sym] = {"label": "neutral", "score": 0.0,
                                 "reason": "no fresh headlines", "n_headlines": 0}
