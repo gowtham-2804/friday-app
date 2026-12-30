@@ -61,11 +61,7 @@ class Config:
     uk_max_open_trades: int = 5
     uk_max_daily_loss: float = 30.0
 
-    # AI research (optional; offline scorer is the default)
-    gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
-    anthropic_api_key: str = ""
-    research_model: str = "claude-haiku-4-5-20251001"
+    # research: only score headlines fresher than this (minutes)
     research_max_age_min: float = 180.0
 
     # signal rules
@@ -152,10 +148,6 @@ def load_config(path: str = ".env") -> Config:
         uk_max_position_value=_f(g("UK_MAX_POSITION_VALUE"), 400.0),
         uk_max_open_trades=_i(g("UK_MAX_OPEN_TRADES"), 5),
         uk_max_daily_loss=_f(g("UK_MAX_DAILY_LOSS"), 30.0),
-        gemini_api_key=g("GEMINI_API_KEY"),
-        gemini_model=g("GEMINI_MODEL", "gemini-2.5-flash"),
-        anthropic_api_key=g("ANTHROPIC_API_KEY"),
-        research_model=g("RESEARCH_MODEL", "claude-haiku-4-5-20251001"),
         research_max_age_min=_f(g("RESEARCH_MAX_AGE_MIN"), 180.0),
         signal_stop_pct=_f(g("SIGNAL_STOP_PCT"), 0.03),
         signal_buy_sentiment=_f(g("SIGNAL_BUY_SENTIMENT"), 0.4),
