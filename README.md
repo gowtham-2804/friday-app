@@ -82,7 +82,7 @@ friday/
   power.py              keep-PC-awake (Windows)
   autostart.py          Windows Run-key autostart
   appstate.py           app window state (last active, briefing timestamps)
-tests/test_friday.py    115 offline tests (engine, brokers, scheduler, analytics, CLI)
+tests/test_friday.py    117 offline tests (engine, brokers, scheduler, analytics, CLI)
 ```
 
 ## Keyless commands

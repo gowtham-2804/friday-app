@@ -514,34 +514,43 @@ def cmd_logs(cfg, db, notifier, engine):
 
 
 def cmd_agents(cfg, db, notifier, engine):
-    """Show the last run metadata for every scheduled agent."""
-    rows = db._query(
-        "SELECT key FROM state WHERE key LIKE 'agent:%' ORDER BY key")
+    """Show scheduled agents grouped by market: India, US, UK, Crypto, then shared."""
+    from friday.viewmodel import AGENT_GROUP_LABELS, AGENT_MARKET_ORDER, agent_market
+
+    rows = db._query("SELECT key FROM state WHERE key LIKE 'agent:%'")
     if not rows:
         print("No agent run records yet. Run `python main.py run` or `python main.py demo`.")
         return
+    grouped: dict[str, list[str]] = {code: [] for code in (*AGENT_MARKET_ORDER, "SHARED")}
+    for r in rows:
+        name = r["key"][len("agent:"):]
+        grouped[agent_market(name)].append(name)
     print(f"FRIDAY agent status ({len(rows)} agents, last run each)")
     print("=" * 72)
     print(f"{'agent':22} {'state':9} {'runs':>5} {'errors':>6} {'sec':>6}  detail")
-    print("-" * 72)
-    for r in rows:
-        name = r["key"][len("agent:"):]
-        state = db.get_state_json(r["key"]) or {}
-        if not isinstance(state, dict):
-            state = {}
-        ok = state.get("ok", False)
-        running = state.get("running", False)
-        if running:
-            st = "running"
-        elif ok:
-            st = "ok"
-        else:
-            st = "errors"
-        runs = state.get("runs", 0)
-        errors = state.get("errors", 0)
-        secs = state.get("seconds", 0.0)
-        detail = str(state.get("detail", "") or "")[:40]
-        print(f"{name:22} {st:9} {runs:>5} {errors:>6} {secs:>6.2f}  {detail}")
+    for code in (*AGENT_MARKET_ORDER, "SHARED"):
+        names = sorted(grouped[code], key=str.casefold)
+        if not names:
+            continue
+        print("-" * 72)
+        print(f"{AGENT_GROUP_LABELS[code]} — {len(names)} agent(s)")
+        for name in names:
+            state = db.get_state_json(f"agent:{name}") or {}
+            if not isinstance(state, dict):
+                state = {}
+            ok = state.get("ok", False)
+            running = state.get("running", False)
+            if running:
+                st = "running"
+            elif ok:
+                st = "ok"
+            else:
+                st = "errors"
+            runs = state.get("runs", 0)
+            errors = state.get("errors", 0)
+            secs = state.get("seconds", 0.0)
+            detail = str(state.get("detail", "") or "")[:40]
+            print(f"{name:22} {st:9} {runs:>5} {errors:>6} {secs:>6.2f}  {detail}")
 
 
 def cmd_scoreboard(cfg, db, notifier, engine):

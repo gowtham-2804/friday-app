@@ -152,15 +152,19 @@ class LocalSource:
             return (f"FRIDAY {state} | kill switch {kill} | halted {halt}\n\n"
                     + snap["portfolio"])
         if "agent" in text:  # "agents", "analysis agent", ...
-            snap = self.snapshot()
-            agents = snap.get("agents") or {}
-            if not agents:
+            from .viewmodel import agents_rows
+
+            rows = agents_rows(self.snapshot().get("agents") or {})
+            if not rows:
                 return "No agent run records yet."
-            return "Agents (" + str(len(agents)) + "):\n" + "\n".join(
-                f"  {name}: {'ok' if val.get('ok') else 'errors'} "
-                f"({val.get('runs', 0)} runs, {str(val.get('detail', ''))[:50]})"
-                for name, val in sorted(agents.items())
-                if isinstance(val, dict))
+            lines, last_group = [], ""
+            for r in rows:  # grouped by market: India, US, UK, Crypto, shared
+                if r["group"] != last_group:
+                    last_group = r["group"]
+                    lines.append(f"{last_group}:")
+                detail = str(r.get("detail", ""))[:50]
+                lines.append(f"  {r['name']}: {r['status']} ({r['runs']} runs, {detail})")
+            return "Agents (" + str(len(rows)) + "):\n" + "\n".join(lines)
         if "why" in text or "what can you" in text:
             return self.why()
         return ("I didn't catch that. Try: status, positions, profit, alerts, "

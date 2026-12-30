@@ -1505,3 +1505,40 @@ def test_dashboard_token_prompt_once():
     from friday.dashboard import render_page
     html = render_page(None, live=True)
     assert "tokenAsked" in html
+
+
+def test_agents_rows_grouped_by_market():
+    """Agents are arranged India -> US -> UK -> Crypto -> shared, with labels."""
+    from friday.viewmodel import agent_market, agents_rows
+    agents = {
+        "telegram": {"ok": True, "runs": 9},
+        "CRYPTO-data": {"ok": True, "runs": 3},
+        "US-signals": {"ok": True, "runs": 2},
+        "in-data": {"ok": True, "runs": 5},  # legacy lowercase prefix still groups to IN
+        "UK-research": {"ok": False, "runs": 1},
+        "heartbeat": {"ok": True, "runs": 7},
+        "IN-news": {"ok": True, "runs": 4},
+    }
+    rows = agents_rows(agents)
+    assert [r["name"] for r in rows] == [
+        "in-data", "IN-news", "US-signals", "UK-research", "CRYPTO-data",
+        "heartbeat", "telegram"]
+    assert [r["market"] for r in rows] == ["IN", "IN", "US", "UK", "CRYPTO", "SHARED", "SHARED"]
+    assert rows[0]["group"] == "India (IN)"
+    assert rows[-1]["group"] == "Shared / core"
+    assert agent_market("core-alive") == "SHARED"
+
+
+def test_agents_command_grouped_by_market(cfg, db, engine, capsys):
+    """`python main.py agents` prints market sections in IN, US, UK, CRYPTO order."""
+    import main
+    for name in ("CRYPTO-data", "US-data", "heartbeat", "IN-data", "UK-data"):
+        db.set_state_json(f"agent:{name}", {"ok": True, "runs": 1, "errors": 0, "seconds": 0.1})
+    main.cmd_agents(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    heads = ["India (IN)", "US (US)", "UK (UK)", "Crypto (CRYPTO)", "Shared / core"]
+    idx = [out.index(h) for h in heads]
+    assert idx == sorted(idx)
+    # each agent appears under its own market heading
+    assert idx[0] < out.index("IN-data") < idx[1]
+    assert idx[3] < out.index("CRYPTO-data") < idx[4]

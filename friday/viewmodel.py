@@ -144,15 +144,37 @@ def position_rows(positions: dict, last_prices: dict) -> list[dict]:
     return rows
 
 
+# Agents are arranged by the market they belong to: India, US, UK, Crypto,
+# then the shared/core agents (heartbeat, telegram, ...) that serve all markets.
+AGENT_MARKET_ORDER = ("IN", "US", "UK", "CRYPTO")
+AGENT_GROUP_LABELS = {
+    "IN": "India (IN)",
+    "US": "US (US)",
+    "UK": "UK (UK)",
+    "CRYPTO": "Crypto (CRYPTO)",
+    "SHARED": "Shared / core",
+}
+
+
+def agent_market(name: str) -> str:
+    """Market code an agent belongs to, from its 'IN-data' style name prefix."""
+    prefix = str(name).split("-", 1)[0].upper()
+    return prefix if prefix in AGENT_MARKET_ORDER else "SHARED"
+
+
 def agents_rows(agents: dict) -> list[dict]:
+    """Agent rows grouped/ordered by market: IN, US, UK, CRYPTO, then shared."""
     rows = []
-    for name in sorted(agents or {}):
+    for name in (agents or {}):
         val = agents.get(name) or {}
         if not isinstance(val, dict):
             val = {}
         ok = bool(val.get("ok"))
+        market = agent_market(name)
         rows.append({
             "name": name,
+            "market": market,
+            "group": AGENT_GROUP_LABELS[market],
             "ok": ok,
             "status": "ok" if ok else "errors",
             "runs": val.get("runs", "-"),
@@ -160,6 +182,8 @@ def agents_rows(agents: dict) -> list[dict]:
             "detail": str(val.get("detail") or val.get("last_error") or "")[:160],
             "errors": val.get("errors", 0),
         })
+    order = {code: i for i, code in enumerate((*AGENT_MARKET_ORDER, "SHARED"))}
+    rows.sort(key=lambda r: (order[r["market"]], str(r["name"]).casefold()))
     return rows
 
 
