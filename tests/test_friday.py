@@ -1841,3 +1841,18 @@ def test_weekly_digest_sent_once_per_monday(cfg, db, engine, monkeypatch):
     assert job.fn() == "digest sent"
     assert job.fn() == "already sent today"
     assert len(n.messages) == 1
+
+
+def test_buy_limit_is_per_position_not_cumulative(engine):
+    """MAX_POSITION_VALUE caps EACH position (deployable capital =
+    cap x max_open): a second symbol within its own cap must be allowed
+    even when combined held value exceeds the single-position cap.
+    Regression: the old cumulative check rejected every second
+    full-size buy in a market, capping each market at 1 position."""
+    d1 = engine.submit(intent(sym="RELIANCE", qty=10, price=2900.0, stop=2800.0))  # 29,000
+    assert d1.approved, d1.reason
+    d2 = engine.submit(intent(sym="TCS", qty=10, price=2900.0, stop=2800.0))  # +29,000 -> 58,000 total
+    assert d2.approved, d2.reason
+    # Adding to one symbol beyond its OWN cap is still rejected.
+    d3 = engine.submit(intent(sym="RELIANCE", qty=10, price=2900.0, stop=2800.0))
+    assert not d3.approved and "position size above limit" in d3.reason

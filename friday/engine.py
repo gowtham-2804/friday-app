@@ -127,11 +127,17 @@ class Engine:
 
         new_value = intent.value
         positions = broker.get_positions()
-        held_value = sum(p.cost() for p in positions.values())
-        if held_value + new_value > max_pos_value:
+        # The cap is PER POSITION: deployable capital is cap x max_open
+        # (see the scoreboard), so only this symbol's held value + the new
+        # order counts against it — not the whole portfolio. The old
+        # cumulative check capped total exposure at one position's cap,
+        # so a second full-size position in a market could never open.
+        existing = positions.get(intent.symbol)
+        held_in_symbol = existing.cost() if existing is not None else 0.0
+        if held_in_symbol + new_value > max_pos_value:
             return self._reject(
                 intent,
-                f"position size above limit ({held_value + new_value:,.2f} > {max_pos_value:,.2f})")
+                f"position size above limit ({held_in_symbol + new_value:,.2f} > {max_pos_value:,.2f})")
 
         if len(positions) >= max_open:
             return self._reject(intent, f"max open trades reached ({len(positions)} >= {max_open})")

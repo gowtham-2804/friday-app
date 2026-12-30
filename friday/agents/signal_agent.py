@@ -104,8 +104,8 @@ class SignalAgent:
                     "reason": "no fresh sentiment"}
         if sentiment >= self.cfg.signal_buy_sentiment and price > sma_long:
             max_pos_value = self.cfg.limits_for(market.value)[0]
-            # Aim for the largest qty whose value fits the position limit;
-            # the engine still rejects if held value + this exceeds it.
+            # Aim for the largest qty whose value fits the per-position
+            # limit (the engine caps held+new value per symbol at it).
             if price > max_pos_value and market is not Market.CRYPTO:
                 # One whole unit alone breaks the limit (e.g. a ₹1.4L stock
                 # vs a ₹50k cap): skip gracefully instead of forcing qty=1
