@@ -70,8 +70,13 @@ class FridayApp:
 
         self._style()
         self._build_header()
-        self._build_tabs()
+        # Build (and pack) the chat BEFORE the tabs notebook: tk.pack
+        # allocates parcels in pack order, so the notebook's expand must
+        # not be packed first or it starves the chat log of height and
+        # FRIDAY's replies become invisible ("chat not responding").
         self._build_chat()
+        self._build_tabs()
+        self.entry.focus_set()
 
         root.protocol("WM_DELETE_WINDOW", self._on_close_x)
 
@@ -303,9 +308,10 @@ class FridayApp:
         self.log.tag_configure("friday", foreground=GREEN, font=(FONT, 10, "bold"))
         self.log.tag_configure("you", foreground=CYAN, font=(FONT, 10, "bold"))
         self.log.tag_configure("sys", foreground=MUTED)
-        # The log is display-only; clicking it focuses the command box so
-        # typing always lands in the entry below.
+        # The log is display-only; clicking it (or the frame around it)
+        # focuses the command box so typing always lands in the entry.
         self.log.bind("<Button-1>", lambda _event: self.entry.focus_set())
+        chat_frame.bind("<Button-1>", lambda _event: self.entry.focus_set())
         self.entry.focus_set()
 
     # --------------------------------------------------------------- log/chat

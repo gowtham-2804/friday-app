@@ -1560,3 +1560,20 @@ def test_fit_window_size_clamps_to_screen():
     assert fit_window_size(320, 240) == (296, 216)
     # Custom wanted size still clamps.
     assert fit_window_size(1920, 1080, want_w=2000, want_h=1200) == (1896, 1056)
+
+
+def test_app_chat_is_reserved_space_before_tabs():
+    """The chat log + command entry must be packed before the expanding
+    tabs notebook, or tk.pack lets the notebook starve the log of height
+    and FRIDAY's replies become invisible ("chat not responding"). The
+    GUI cannot run headless here, so guard the build/pack order in source.
+    """
+    from pathlib import Path
+    src = Path(__file__).resolve().parent.parent.joinpath('friday', 'app.py').read_text()
+    init_seg = src.split('def _build_header', 1)[0]
+    assert init_seg.index('self._build_chat()') < init_seg.index('self._build_tabs()')
+    chat_seg = src.split('def _build_chat', 1)[1].split('def _append_log', 1)[0]
+    # Command entry pinned to the bottom, log directly above it.
+    assert chat_seg.index('cmd_frame.pack(side=tk.BOTTOM') < chat_seg.index('chat_frame.pack(side=tk.BOTTOM')
+    assert 'self.entry.focus_set()' in chat_seg
+    assert 'self._on_command' in chat_seg
