@@ -1742,3 +1742,36 @@ def test_fmt_ts_uses_local_time():
     assert fmt_ts("2026-12-30T13:49:00Z") == expected
     assert fmt_ts("") == "-"
     assert fmt_ts("garbage") == "garbage"
+
+
+def test_signal_agent_skips_symbol_priced_above_position_limit(cfg, db, engine, monkeypatch):
+    """A stock whose single unit exceeds the position limit (e.g. ₹59,923
+    vs the ₹50,000 cap) must be skipped gracefully, not forced into a
+    qty=1 order the engine rejects on every scan."""
+    import friday.agents.signal_agent as sa
+    db.record_prices("IN", {"RELIANCE": 59923.0})
+    db.record_sentiment("IN", "RELIANCE", 0.6, "bullish", "test", 4)
+    bars = pd.DataFrame({"Close": [41000.0 + i * 127 for i in range(150)]})  # last 59923, rising
+    monkeypatch.setattr(sa, "yf_bars", lambda ticker, period="1y": bars)
+    d = sa.SignalAgent(cfg, db, engine)._decide(Market.IN, "RELIANCE")
+    assert d["action"] == "hold" and not d["executed"]
+    assert "position limit" in d["reason"]
+    assert engine.brokers[Market.IN].get_positions() == {}
+
+
+def test_signal_agent_buys_fractional_crypto_within_limit(cfg, db, engine, monkeypatch):
+    """BTC at $94,900 vs the $100 position cap: whole qty is 0, so size a
+    fractional coin (floored to the limit) instead of forcing qty=1 into
+    a guaranteed rejection. Other coins (ETH/BNB/SOL) had the same bug."""
+    import friday.agents.signal_agent as sa
+    db.record_prices("CRYPTO", {"BTC": 94900.0})
+    db.record_sentiment("CRYPTO", "BTC", 0.6, "bullish", "test", 4)
+    bars = pd.DataFrame({"Close": [80000.0 + i * 100 for i in range(150)]})  # last 94900, rising
+    monkeypatch.setattr(sa, "yf_bars", lambda ticker, period="1y": bars)
+    d = sa.SignalAgent(cfg, db, engine)._decide(Market.CRYPTO, "BTC")
+    assert d["action"] == "buy" and d["executed"], d
+    broker = engine.brokers[Market.CRYPTO]
+    pos = broker.get_positions().get("BTC")
+    assert pos is not None and 0 < pos.qty < 1
+    assert pos.qty * pos.avg_price <= 100.0
+    assert 0 < broker.stops.get("BTC", 0) < pos.avg_price
