@@ -104,9 +104,26 @@ class SignalAgent:
                     "reason": "no fresh sentiment"}
         if sentiment >= self.cfg.signal_buy_sentiment and price > sma_long:
             max_pos_value = self.cfg.limits_for(market.value)[0]
-            # Aim for the largest whole qty whose value fits the position limit;
-            # the engine still rejects if held value + this exceeds the limit.
-            qty = max(1, int(max_pos_value / price))
+            # Aim for the largest qty whose value fits the position limit;
+            # the engine still rejects if held value + this exceeds it.
+            if price > max_pos_value and market is not Market.CRYPTO:
+                # One whole unit alone breaks the limit (e.g. a ₹1.4L stock
+                # vs a ₹50k cap): skip gracefully instead of forcing qty=1
+                # into a guaranteed engine rejection every scan.
+                return {"symbol": sym, "action": "hold", "executed": False,
+                        "reason": f"price {price:.2f} above position limit "
+                                  f"{max_pos_value:.2f} for a single unit"}
+            qty = int(max_pos_value / price)
+            if qty < 1:
+                # Crypto only (price above the $ limit, e.g. 1 BTC vs a
+                # $100 cap): size a fractional coin, floored so the order
+                # value never exceeds the limit. Previously qty was forced
+                # to 1 and every BTC/ETH/BNB/SOL buy was rejected forever.
+                qty = int(max_pos_value / price * 1_000_000) / 1_000_000
+                if qty <= 0:
+                    return {"symbol": sym, "action": "hold", "executed": False,
+                            "reason": f"price {price:.2f} too high for position "
+                                      f"limit {max_pos_value:.2f}"}
             stop = round(price * (1 - self.cfg.signal_stop_pct), 2)
             intent = OrderIntent(market, sym, Side.BUY, qty, price, stop,
                                  reason=f"sentiment {sentiment:+.2f} and uptrend ({price:.2f} > {sma_long:.2f})")
