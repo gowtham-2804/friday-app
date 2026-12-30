@@ -57,7 +57,7 @@ class TelegramChannel:
         if self.background:
             threading.Thread(target=self._safe_send, args=(text,), daemon=True).start()
         else:
-            self._safe_send(text)
+            self.tg.send(text)
 
     def _safe_send(self, text: str) -> None:
         try:
@@ -128,6 +128,9 @@ class CommandBot:
             text = (msg.get("text") or "").strip()
             if not text.startswith("/"):
                 continue
+            chat_id = str((msg.get("chat") or {}).get("id", ""))
+            if chat_id != str(self.cfg.telegram_chat_id or ""):
+                continue
             cmd = text.split()[0].lower()
             reply = self._dispatch(cmd)
             if reply is not None:
@@ -151,7 +154,7 @@ class CommandBot:
             if not alerts:
                 return "No recent warnings or critical alerts. ✅"
             return "Recent alerts:\n" + "\n".join(
-                f"- {str(e[1])[5:16].replace('T', ' ')} {e[2]}: {str(e[3]).splitlines()[0][:120]}"
+                f"- {str(e[1])[5:16].replace('T', ' ')} {e[2]}: {(str(e[3]).splitlines() or [''])[0][:120]}"
                 for e in alerts)
         if cmd == "/kill":
             self.engine.set_kill(True)

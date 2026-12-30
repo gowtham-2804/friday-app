@@ -23,7 +23,6 @@ stock jobs respect their sessions.
     python main.py sentiment    # recent sentiment readings
     python main.py logs         # the event log
     python main.py agents       # last run status of every scheduled agent
-    python main.py analytics    # full portfolio + trade journal with profit factor
     python main.py export trades    # export trade history to a CSV
     python main.py reset all     # clear paper positions (keeps trade history)
     python main.py run          # start the always-on scheduler
@@ -83,7 +82,7 @@ friday/
   power.py              keep-PC-awake (Windows)
   autostart.py          Windows Run-key autostart
   appstate.py           app window state (last active, briefing timestamps)
-tests/test_friday.py    85 offline tests (engine, brokers, scheduler, analytics, CLI)
+tests/test_friday.py    115 offline tests (engine, brokers, scheduler, analytics, CLI)
 ```
 
 ## Keyless commands
@@ -130,7 +129,8 @@ summary line, sentiment-experiment progress bars), Agents, Positions and stop-lo
 (Qty / Bought at / Price now / Stop-loss / Above stop / Unrealized), Scoreboard vs holding
 (FRIDAY vs buy-&-hold plus the trade journal), and Alerts. The kill-switch badge is a button:
 click it to toggle. Typed commands always work in the chat box at the bottom.
-Say "Friday" (or clap twice) and the window jumps to the front; then ask: status, agents, analysis agent,
+Clap once and the window jumps to the front; then type a command (or speak it, when
+speech-to-text is installed) — status, agents, analysis agent,
 stop loss, positions, profit, alerts, progress, kill switch. Closing the window with X
 minimises it; quit from the Menu button (top-right). `pip install -r requirements-voice.txt` enables clap detection.
 Settings: FRIDAY_VOICE=off, CLAP_SENSITIVITY=1.0 (higher = easier to trigger).
@@ -141,7 +141,9 @@ server has FRIDAY_API_TOKEN set, the page asks for it once and remembers it.
     status / positions / profit / alerts / progress / stop loss
     kill switch / kill switch on / kill switch off / resume / brief me
 Typed commands always work. Voice wake-up is clap-based (`CLAP_SENSITIVITY` in .env);
-after a clap the window comes to the front and you type or speak a command.
+after a clap the window comes to the front and you type a command
+(or speak it, when the optional SpeechRecognition package from
+`requirements-voice.txt` is installed).
 `pip install -r requirements-voice.txt` enables the microphone; `python main.py voice-test`
 checks speaker and microphone step by step.
 
@@ -178,4 +180,5 @@ fixed holidays that land on weekends. Crypto has no holidays. Run
 
 ## Not built yet
 Live trading (intentionally blocked — paper mode only), Upstox adapter,
-speech-to-text for full phrase recognition (typed commands and clap wake-up work today).
+offline speech-to-text is optional (install `SpeechRecognition` from
+`requirements-voice.txt`; typed commands and clap wake-up always work).

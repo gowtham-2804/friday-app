@@ -9,25 +9,46 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import date
+from datetime import datetime
 
-from ..db import DB
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover
+    ZoneInfo = None
+
+from ..db import DB, today_utc
+from ..models import Market
 from .base import Broker, Position
 
 
 class PaperBroker(Broker):
-    def __init__(self, broker_id: str, db: DB | None = None, tz: str = "UTC"):
+    def __init__(self, broker_id: str, db: DB | None = None, tz: str = "UTC",
+                 market: Market | None = None):
         self.broker_id = broker_id
         self.db = db
         self.tz = tz
+        # The market this broker trades. _last_price() is scoped to it so a
+        # symbol that exists in two markets can never be valued with the
+        # other market's price/currency. None keeps the legacy
+        # search-every-market fallback for ad-hoc brokers.
+        self.market = market
         self._lock = threading.Lock()
         self.positions: dict[str, Position] = {}
         self.stops: dict[str, float] = {}
         self.realized: float = 0.0
-        self.day: str = str(date.today())
+        self.day: str = str(self._today())
         self._orders: int = 0
         if db is not None:
             self._load()
+
+    def _today(self):
+        """Today in this broker's own timezone (its realized-P&L day)."""
+        if ZoneInfo is not None:
+            try:
+                return datetime.now(ZoneInfo(self.tz)).date()
+            except Exception:
+                pass
+        return today_utc()
 
     # ---------- persistence ----------
 
@@ -46,7 +67,7 @@ class PaperBroker(Broker):
                           for sym, (q, avg) in data.get("positions", {}).items()}
         self.stops = {sym: float(s) for sym, s in data.get("stops", {}).items() if s is not None}
         self.realized = float(data.get("realized", 0.0))
-        self.day = str(data.get("day", date.today()))
+        self.day = str(data.get("day", self._today()))
 
     def _save(self) -> None:
         if self.db is None:
@@ -83,7 +104,7 @@ class PaperBroker(Broker):
             pos.qty -= sell_qty
             if pos.qty <= 1e-9:
                 del self.positions[symbol]
-            self.stops.pop(symbol, None)
+                self.stops.pop(symbol, None)
             self._orders += 1
             self._save()
             return f"paper-{self.broker_id}-{self._orders}"
@@ -103,10 +124,14 @@ class PaperBroker(Broker):
             return total
 
     def _last_price(self, symbol: str) -> float:
-        # Prefer the last price we stored for this symbol; fall back to cost basis.
+        # Prefer the last price we stored for this symbol in THIS broker's
+        # own market; fall back to cost basis. Scoping matters when two
+        # markets carry the same ticker: an unscoped scan could mark this
+        # position with another market's price (and currency).
         if self.db is not None:
-            from ..models import Market
-            for market in [m.value for m in Market]:
+            markets = [self.market.value] if self.market is not None \
+                else [m.value for m in Market]
+            for market in markets:
                 rows = self.db._query(
                     "SELECT price FROM prices WHERE market=? AND symbol=? ORDER BY id DESC LIMIT 1",
                     (market, symbol))
@@ -144,7 +169,7 @@ class PaperBroker(Broker):
     def mark_day(self) -> None:
         """Roll the realized P&L bookkeeping to a new day (called by the scheduler)."""
         with self._lock:
-            today = str(date.today())
+            today = str(self._today())
             if today != self.day:
                 self.day = today
                 self._save()

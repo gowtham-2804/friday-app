@@ -320,8 +320,9 @@ class FridayApp:
         self.log.configure(state=tk.DISABLED)
 
     def _greet(self) -> None:
-        self._say("Hello. Say 'Friday' or clap twice to get my attention, "
-                  "or type below. Try: status.")
+        self._say("Hello. Clap once to get my attention, then type a command "
+                  "below (or speak it if speech-to-text is installed). "
+                  "Try: status.")
         prev = (self._prev_active or "").strip()
         if not prev:
             return

@@ -93,21 +93,34 @@ class LocalSource:
 
     def why(self, text: str = "") -> str:
         return ("Ask me: status, positions, profit, alerts, kill switch, stop loss, "
-                "progress, agents, brief me. Type a command or speak it after a clap.")
+                "progress, agents, brief me. Type a command here, or clap once for "
+                "attention and then type it in the command box.")
 
     def _handle_command(self, text: str) -> str:
         text = text.strip().lower()
         if not text:
             return "Type a command like: status, positions, kill switch, resume."
-        if any(k in text for k in ("kill", "halt")) and "unkill" not in text and "resume" not in text:
-            if "unkill" in text or "turn off" in text or "kill switch off" in text:
-                self.engine.set_kill(False)
-                return "Kill switch off."
-            self.engine.set_kill(True)
-            return "Kill switch ON. No new buys."
+        # Kill-switch OFF first: "unkill" and "kill switch off" both contain
+        # "kill", so the ON branch below must never see them.
+        if "unkill" in text or "kill switch off" in text or "turn off" in text \
+                or ("kill" in text and "off" in text):
+            self.engine.set_kill(False)
+            return "Kill switch off."
         if "resume" in text:
             self.engine.resume()
             return "Risk halt cleared."
+        if "kill" in text or "halt" in text:
+            self.engine.set_kill(True)
+            return "Kill switch ON. No new buys."
+        if "brief" in text:  # "brief me" / "briefing" / "brief"
+            return self.briefing()
+        if "progress" in text:
+            snap = self.snapshot()
+            counts = snap.get("counts") or (snap.get("ui") or {}).get("counts") or {}
+            n_orders = counts.get("orders", len(snap.get("orders", [])))
+            n_trades = counts.get("trades", len(snap.get("trades", [])))
+            return (f"Progress: {n_orders} orders logged, {n_trades} trades closed, "
+                    f"kill switch {'ON' if snap.get('kill_switch') else 'off'}.")
         if "position" in text:
             return self.snapshot()["portfolio"]
         if "profit" in text or "pnl" in text:
@@ -122,7 +135,7 @@ class LocalSource:
             if not alerts:
                 return "No recent warnings or critical alerts. ✅"
             return "\n".join(f"- {str(e[1])[5:16].replace('T', ' ')} {e[2]}: "
-                             f"{str(e[3]).splitlines()[0][:120]}" for e in alerts)
+                             f"{(str(e[3]).splitlines() or [''])[0][:120]}" for e in alerts)
         if "stop loss" in text or "stop-loss" in text:
             lines = []
             for m in Market:
@@ -138,7 +151,7 @@ class LocalSource:
             halt = "YES" if snap["halted"] else "no"
             return (f"FRIDAY {state} | kill switch {kill} | halted {halt}\n\n"
                     + snap["portfolio"])
-        if "agents" in text:
+        if "agent" in text:  # "agents", "analysis agent", ...
             snap = self.snapshot()
             agents = snap.get("agents") or {}
             if not agents:
@@ -148,7 +161,10 @@ class LocalSource:
                 f"({val.get('runs', 0)} runs, {str(val.get('detail', ''))[:50]})"
                 for name, val in sorted(agents.items())
                 if isinstance(val, dict))
-        return "I didn't catch that. Try: status, positions, profit, alerts, kill switch, resume."
+        if "why" in text or "what can you" in text:
+            return self.why()
+        return ("I didn't catch that. Try: status, positions, profit, alerts, "
+                "progress, agents, brief me, kill switch, resume.")
 
 
 class RemoteSource:
@@ -252,11 +268,18 @@ def make_server(cfg: Config, db: DB, engine, host: str, port: int, token: str = 
             if not self._auth_ok():
                 self._json({"error": "unauthorized"}, 401)
                 return
-            length = int(self.headers.get("Content-Length", 0))
+            try:
+                length = max(0, int(self.headers.get("Content-Length") or 0))
+            except ValueError:
+                self._json({"error": "bad content-length"}, 400)
+                return
             try:
                 payload = json.loads(self.rfile.read(length) or b"{}")
             except ValueError:
                 self._json({"error": "bad json"}, 400)
+                return
+            if not isinstance(payload, dict):
+                self._json({"error": "json object expected"}, 400)
                 return
             if self.path.split("?")[0] == "/command":
                 self._json({"reply": source.command(payload.get("text", ""))})

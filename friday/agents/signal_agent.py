@@ -12,7 +12,7 @@ from datetime import date
 import pandas as pd
 
 from ..config import Config
-from ..db import DB
+from ..db import DB, today_utc
 from ..engine import Engine
 from ..models import Market, OrderIntent, Side
 from ..watchlist import WATCHLIST, yf_symbol
@@ -47,7 +47,7 @@ def _latest_sentiment(db: DB, market: Market, symbol: str, max_age_days: float =
         return None
     score, ts = rows[0]["score"], rows[0]["ts"]
     try:
-        age_days = (date.today() - date.fromisoformat(str(ts)[:10])).days
+        age_days = (today_utc() - date.fromisoformat(str(ts)[:10])).days
         if age_days > max_age_days:
             return None
     except (ValueError, TypeError):
@@ -131,7 +131,7 @@ def backtest(bars: pd.DataFrame, stop_pct: float, sma_days: int, cost: float) ->
     equity = 1.0
     for i in range(sma_days, len(closes)):
         price = float(closes.iloc[i])
-        sma = float(closes.iloc[max(0, i - sma_days):i + 1].mean())
+        sma = float(closes.iloc[max(0, i - sma_days + 1):i + 1].mean())
         if in_position:
             if price <= entry * (1 - stop_pct) or price < sma:
                 equity *= 1 + (price / entry - 1) - cost
@@ -211,7 +211,7 @@ def _period_return(closes: pd.Series, sma: int, stop: float, cost: float) -> flo
     equity = 1.0
     for i in range(sma, len(closes)):
         price = float(closes.iloc[i])
-        sma_v = float(closes.iloc[max(0, i - sma):i + 1].mean())
+        sma_v = float(closes.iloc[max(0, i - sma + 1):i + 1].mean())
         if in_position:
             if price <= entry * (1 - stop) or price < sma_v:
                 equity *= 1 + (price / entry - 1) - cost

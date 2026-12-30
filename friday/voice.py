@@ -10,13 +10,15 @@ import queue
 
 try:
     import numpy as np
-    import sounddevice as sd
-
-    _AUDIO_OK = True
-except Exception:  # sounddevice needs an audio device; keep imports safe
+except Exception:  # numpy is needed for audio maths; keep imports safe
     np = None
+
+try:
+    import sounddevice as sd
+except Exception:  # sounddevice needs an audio device; keep imports safe
     sd = None
-    _AUDIO_OK = False
+
+_AUDIO_OK = np is not None and sd is not None
 
 _CLAP_WINDOW_S = 0.12
 _CLAP_STRIDE_S = 0.02
@@ -34,9 +36,14 @@ class VoiceManager:
     def __init__(self, events: queue.Queue, phrases: dict[str, str],
                  sensitivity: float = 1.0, device=None,
                  min_conf: float = 0.5, wake_conf: float = 0.6,
-                 min_crest: float = 4.0):
+                 min_crest: float = 4.0, recognizer=None):
         self.events = events
         self.phrases = phrases
+        # Optional speech-to-text hook: recognizer(samples, sample_rate) -> str.
+        # When None, _recognize() uses the SpeechRecognition package if it is
+        # installed (see requirements-voice.txt) and otherwise returns "" —
+        # typed commands always work regardless.
+        self.recognizer = recognizer
         self.sensitivity = float(sensitivity)
         self.device = device
         self.min_conf = float(min_conf)
@@ -49,10 +56,10 @@ class VoiceManager:
     def start(self) -> bool:
         if not _audio_available():
             return False
-        self._stream = sd.InputStream(samplerate=_SAMPLE_RATE, channels=1,
-                                      dtype="float32", device=self.device,
-                                      callback=self._on_audio)
         try:
+            self._stream = sd.InputStream(samplerate=_SAMPLE_RATE, channels=1,
+                                          dtype="float32", device=self.device,
+                                          callback=self._on_audio)
             self._stream.start()
             return True
         except Exception:
@@ -78,11 +85,17 @@ class VoiceManager:
                 self._wake = True
                 self.events.put(("wake", "clap"))
         else:
-            # Collect audio into the phrase window; the GUI runs the recognition.
+            # Collect audio into the phrase window; when it fills, recognise
+            # it once and emit ("phrase", text) for the GUI to answer.
             self._phrase_buf = (self._phrase_buf or []) + list(chunk)
             max_len = int(_PHRASE_WINDOW_S * _SAMPLE_RATE)
-            if len(self._phrase_buf) > max_len:
-                self._phrase_buf = self._phrase_buf[-max_len:]
+            if len(self._phrase_buf) >= max_len:
+                samples = np.asarray(self._phrase_buf[:max_len], dtype=np.float32)
+                self._wake = False
+                self._phrase_buf = None
+                text = self._recognize(samples)
+                if text:
+                    self.events.put(("phrase", text))
 
     def _is_clap(self, rms: float) -> bool:
         # A clap is a short loud burst: RMS above the adaptive floor and a sharp crest.
@@ -120,12 +133,38 @@ class VoiceManager:
         return self._recognize(samples[start:end])
 
     def _recognize(self, samples) -> str:
-        """Phrase recognition needs an STT model, which is not bundled.
+        """Turn a recorded phrase into text (lower-cased), or "" if unheard.
 
-        The clap wake-up works with the energy detector above; once woken, the
-        phrase is matched by the GUI through typed commands (which always work)
-        or by wiring an STT engine here later.
+        Uses the injected recognizer when one was supplied to the
+        constructor; otherwise falls back to the optional SpeechRecognition
+        package (offline Sphinx first, then Google's web speech API) when it
+        is installed. With neither available this returns "" and the GUI
+        relies on typed commands, which always work — the clap wake-up above
+        needs no STT at all.
         """
+        if self.recognizer is not None:
+            try:
+                return (self.recognizer(samples, _SAMPLE_RATE) or "").strip().lower()
+            except Exception:
+                return ""
+        if np is None:
+            return ""
+        try:
+            import speech_recognition as sr
+        except Exception:
+            return ""
+        try:
+            pcm = np.clip(np.asarray(samples, dtype=np.float32) * 32767,
+                          -32768, 32767).astype("int16").tobytes()
+            audio = sr.AudioData(pcm, _SAMPLE_RATE, 2)
+            engine = sr.Recognizer()
+            for method in ("recognize_sphinx", "recognize_google"):
+                try:
+                    return getattr(engine, method)(audio).strip().lower()
+                except Exception:
+                    continue
+        except Exception:
+            pass
         return ""
 
 
@@ -178,5 +217,7 @@ def selftest() -> bool:
     except Exception as e:
         print("   Microphone FAILED:", e)
         return False
-    print("Voice is ready. Say 'Friday' or clap twice to wake it.")
+    print("Voice wake-up is ready. Clap once to wake FRIDAY, then type your "
+          "command (spoken phrases need the optional SpeechRecognition "
+          "package from requirements-voice.txt).")
     return True

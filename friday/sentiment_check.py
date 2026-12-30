@@ -16,8 +16,12 @@ def observations(sentiment_rows: list[tuple], first_price_rows: list[tuple]) -> 
     for day, market, symbol, price in first_price_rows:
         series.setdefault((market, symbol), {})[day] = price
 
+    latest: dict[tuple, tuple] = {}
+    for row in sentiment_rows:  # ORDER BY id from the DB: later rows overwrite
+        latest[(str(row[1])[:10], row[2], row[3])] = row
+
     out = []
-    for row in sentiment_rows:
+    for row in sorted(latest.values(), key=lambda r: (str(r[1])[:10], str(r[2]), str(r[3]))):
         ts, market, symbol, score, label = row[1], row[2], row[3], row[4], row[5]
         day = str(ts)[:10]
         prices = series.get((market, symbol), {})

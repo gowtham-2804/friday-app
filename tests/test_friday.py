@@ -50,8 +50,10 @@ def db():
 @pytest.fixture()
 def engine(cfg, db):
     notifier = StubNotifier(db)
-    brokers = {Market.IN: PaperBroker("test-in", db), Market.US: PaperBroker("test-us", db),
-               Market.CRYPTO: PaperBroker("test-crypto", db), Market.UK: PaperBroker("test-uk", db)}
+    brokers = {Market.IN: PaperBroker("test-in", db, market=Market.IN),
+               Market.US: PaperBroker("test-us", db, market=Market.US),
+               Market.CRYPTO: PaperBroker("test-crypto", db, market=Market.CRYPTO),
+               Market.UK: PaperBroker("test-uk", db, market=Market.UK)}
     return Engine(cfg, db, brokers, notifier)
 
 
@@ -105,7 +107,7 @@ def test_buy_position_size_rejected(engine):
 
 
 def test_buy_max_open_trades_rejected(engine):
-    for i, sym in enumerate(["RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK"]):
+    for _i, sym in enumerate(["RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK"]):
         assert engine.submit(intent(sym=sym, qty=1, price=1000, stop=950)).approved
     d = engine.submit(intent(sym="SUNPHARMA", qty=1, price=1000, stop=950))
     assert not d.approved
@@ -155,9 +157,9 @@ def test_check_stops_triggers_stopout(engine, db):
     assert engine.brokers[Market.IN].get_positions() == {}
 
 
-def test_daily_loss_halt(cfg, db):
+def test_daily_loss_halt_realized(cfg, db):
     notifier = StubNotifier(db)
-    broker = PaperBroker("loss-in", db)
+    broker = PaperBroker("loss-in", db, market=Market.IN)
     engine = Engine(cfg, db, {Market.IN: broker}, notifier)
     # force a big realized loss today, then a buy should be rejected + halt raised
     db.record_trade("IN", "X", 1, 100.0, 50.0, -10000.0, "manual")
@@ -309,7 +311,7 @@ def test_sentiment_observations():
 def _trending_bars(up: bool, days: int = 300) -> pd.DataFrame:
     prices = []
     price = 100.0
-    for i in range(days):
+    for _i in range(days):
         price *= 1.0005 if up else 0.9995
         prices.append(price)
     return pd.DataFrame({"Close": prices})
@@ -568,6 +570,7 @@ def test_trades_command(cfg, db, engine, capsys):
     assert "FRIDAY closed trades" in out
     assert "RELIANCE" in out
     assert "P&L" in out
+    assert "0 winners" in out  # the stop-out above lost money
 
 
 def test_next_open_crypto_and_stock():
@@ -1097,7 +1100,7 @@ def test_export_positions(cfg, db, engine, tmp_path, monkeypatch):
     assert "RELIANCE" in data
 
 
-def test_daily_loss_halt(cfg, db, engine):
+def test_daily_loss_halt_unrealized(cfg, db, engine):
     """A big unrealised loss triggers the per-market daily-loss halt."""
     engine.submit(intent(qty=5, price=2900.0, stop=2800.0))
     db.record_prices("IN", {"RELIANCE": 2000.0})  # -4500 unrealised, limit is 3000
@@ -1156,3 +1159,349 @@ def test_app_live_flag_uses_heartbeat(cfg, db, engine):
     src = LocalSource(cfg, db, engine, live=live)
     assert src.snapshot()["alive"] is True
 
+
+
+def test_local_source_commands(cfg, db, engine):
+    """Dashboard/API commands advertised in why() actually work, incl. unkill."""
+    from friday.api import LocalSource
+    src = LocalSource(cfg, db, engine)
+    engine.set_kill(True)
+    assert src.command("unkill") == "Kill switch off."
+    assert engine.kill_switch is False
+    engine.set_kill(True)
+    assert src.command("kill switch off").startswith("Kill switch off")
+    assert engine.kill_switch is False
+    assert src.command("kill switch").startswith("Kill switch ON")
+    assert engine.kill_switch is True
+    assert src.command("progress").startswith("Progress:")
+    assert "briefing" in src.command("brief me").lower()
+    assert src.command("analysis agent") == "No agent run records yet."
+
+
+def test_scheduler_counts_runs_and_errors_cumulatively(db):
+    """Recorded agent meta accumulates runs/errors instead of resetting to 1."""
+    from friday.core import _recorder
+    from friday.scheduler import Job, Scheduler
+    sch = Scheduler()
+    ok_job = Job("ok-job", lambda: "fine", 60, record=_recorder(db, "ok-job"))
+    sch._run_job(ok_job)
+    sch._run_job(ok_job)
+    meta = db.get_state_json("agent:ok-job")
+    assert meta["runs"] == 2
+    assert meta["errors"] == 0
+    assert meta["running"] is False
+    assert ok_job.runs == 2
+
+    def boom():
+        raise RuntimeError("bang")
+
+    bad_job = Job("bad-job", boom, 60, record=_recorder(db, "bad-job"))
+    sch._run_job(bad_job)
+    meta = db.get_state_json("agent:bad-job")
+    assert meta["runs"] == 1
+    assert meta["errors"] == 1
+    assert "RuntimeError" in meta["last_error"]
+    assert bad_job.errors == 1
+
+
+def test_scoreboard_pct_is_return_on_deployable_capital(cfg, db, engine):
+    """FRIDAY % = day P&L / (max position x max open), not a pinned +/-1%."""
+    from friday.core import _scoreboard_job
+    from friday.db import today_utc
+    engine.submit(intent(qty=5, price=2900.0, stop=2800.0))
+    db.record_prices("IN", {"RELIANCE": 2900.0})
+    db.record_prices("IN", {"RELIANCE": 3000.0})  # +100/share -> +500 unrealised
+    _scoreboard_job(cfg, db, None, engine, Market.IN).fn()
+    rows = db.scoreboard_rows()
+    assert rows
+    day, _market, friday_pct, hold_pct = rows[0]
+    assert str(day) == str(today_utc())
+    # deployable capital for IN is 50000 x 5 = 250000 -> +500 is +0.20%
+    assert friday_pct == pytest.approx(0.2)
+    assert hold_pct == pytest.approx((3000 / 2900 - 1) * 100)
+
+
+def test_voice_recognizer_hook_is_used():
+    """An injected STT recognizer turns samples into a command string."""
+    import queue
+
+    from friday.voice import VoiceManager
+    vm = VoiceManager(queue.Queue(), {}, recognizer=lambda samples, sr: "Status")
+    assert vm._recognize(object()) == "status"
+    assert VoiceManager(queue.Queue(), {}).recognizer is None
+
+
+def test_demo_command_runs(cfg, db, engine, capsys):
+    """`python main.py demo` runs end-to-end (regression: helper/loop name clash)."""
+    import main
+    main.cmd_demo(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "APPROVED" in out
+    assert "halted now False" in out
+
+
+def test_engine_rejects_invalid_orders(engine):
+    """Qty/price/stop sanity: degenerate orders are rejected, never traded."""
+    d = engine.submit(intent(qty=0))
+    assert not d.approved and "qty must be positive" in d.reason
+    d = engine.submit(intent(qty=-3))
+    assert not d.approved and "qty must be positive" in d.reason
+    d = engine.submit(intent(price=100.0, stop=100.0))
+    assert not d.approved and "below the buy price" in d.reason
+    d = engine.submit(intent(price=100.0, stop=110.0))
+    assert not d.approved and "below the buy price" in d.reason
+    assert engine.submit(intent(qty=5, price=100.0, stop=95.0)).approved
+    d = engine.submit(intent(side=Side.SELL, qty=0, price=100.0, stop=None))
+    assert not d.approved and "qty must be positive" in d.reason
+    d = engine.submit(intent(side=Side.SELL, qty=1, price=0, stop=None))
+    assert not d.approved and "price must be positive" in d.reason
+
+
+def test_kill_switch_and_halt_allow_sells(engine):
+    """Kill switch/halt block new buys; selling to reduce risk stays allowed."""
+    assert engine.submit(intent(qty=5, price=100.0, stop=95.0)).approved
+    assert engine.submit(intent(sym="TCS", qty=5, price=100.0, stop=95.0)).approved
+    engine.set_kill(True)
+    d = engine.submit(intent(side=Side.SELL, qty=5, price=110.0, stop=None))
+    assert d.approved
+    engine.set_kill(False)
+    engine.halted = True
+    d = engine.submit(intent(sym="TCS", side=Side.SELL, qty=5, price=110.0, stop=None))
+    assert d.approved
+
+
+def test_broker_failure_becomes_rejection(cfg, db):
+    """A broker API failure on buy is a recorded rejection, not an exception."""
+    class BoomBroker(PaperBroker):
+        def buy(self, symbol, qty, price):
+            raise RuntimeError("api down")
+
+    eng = Engine(cfg, db, {Market.IN: BoomBroker("boom", db, market=Market.IN)}, StubNotifier(db))
+    d = eng.submit(intent())
+    assert not d.approved
+    assert "broker buy failed" in d.reason
+
+
+def test_partial_sell_keeps_stop_loss(engine):
+    """Selling part of a position must not drop the stop on the remainder."""
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    broker = engine.brokers[Market.IN]
+    assert broker.stops["RELIANCE"] == 95.0
+    engine.submit(intent(side=Side.SELL, qty=2, price=110.0, stop=None))
+    assert broker.stops["RELIANCE"] == 95.0
+    engine.submit(intent(side=Side.SELL, qty=3, price=110.0, stop=None))
+    assert "RELIANCE" not in broker.stops
+
+
+def test_is_holiday_observed_new_year():
+    """Jan 1 2028 is a Saturday -> observed Fri Dec 31 2027 (next year's set)."""
+    from datetime import date
+
+    from friday.holidays import is_holiday
+    assert is_holiday(Market.US, date(2027, 12, 31)) is True
+    assert is_holiday(Market.UK, date(2027, 12, 31)) is True
+    assert is_holiday(Market.US, date(2027, 12, 30)) is False
+
+
+def test_performance_vs_hold_first_last_and_realized(cfg, db, engine):
+    """Benchmark uses first/last stored prices (not MAX); FRIDAY P&L = realised+unrealised."""
+    from datetime import timedelta
+
+    from friday.analytics import performance_vs_hold
+    from friday.db import today_utc
+    today = today_utc()
+    d10 = (today - timedelta(days=10)).isoformat()
+    for ts, px in [(f"{d10}T10:00:00+00:00", 100.0), (f"{d10}T11:00:00+00:00", 120.0),
+                   (f"{today.isoformat()}T10:00:00+00:00", 200.0),
+                   (f"{today.isoformat()}T11:00:00+00:00", 180.0)]:
+        db._exec("INSERT INTO prices(ts, market, symbol, price) VALUES(?,?,?,?)",
+                 (ts, "IN", "TCS", px))
+    engine.submit(intent(sym="TCS", qty=5, price=100.0, stop=95.0))  # unrealised 5*(180-100)=+400
+    db.record_trade("IN", "TCS", 1, 100.0, 350.0, 250.0, "manual")   # realised today +250
+    perf = {p["market"]: p for p in performance_vs_hold(cfg, db, engine, days=30)}
+    assert perf["IN"]["benchmark_pct"] == pytest.approx(80.0)
+    assert perf["IN"]["friday_pnl"] == pytest.approx(650.0)
+
+
+def test_db_preserves_fractional_qty(db):
+    """Fractional crypto quantities are stored as-is, not truncated to int."""
+    db.record_order("CRYPTO", "BTC-USD", "buy", 0.5, 60000.0, 55000.0, "filled", "t")
+    db.record_order("IN", "RELIANCE", "buy", 5, 100.0, 95.0, "filled", "t")
+    db.record_trade("CRYPTO", "BTC-USD", 0.5, 60000.0, 61000.0, 500.0, "x")
+    qtys = [float(r["qty"]) for r in db._query("SELECT qty FROM orders ORDER BY id")]
+    assert qtys == [0.5, 5.0]
+    assert float(db.all_trades()[0][4]) == 0.5
+
+
+def test_telegram_bot_only_obeys_configured_chat(cfg, db, engine):
+    """Commands from any other chat are ignored; the configured chat works."""
+    from friday.telegram import CommandBot
+    cfg.telegram_token = "tok"
+    cfg.telegram_chat_id = "123"
+    bot = CommandBot(cfg, db, StubNotifier(db), engine)
+    sent = []
+
+    def upd(chat, text, uid):
+        return {"update_id": uid, "message": {"text": text, "chat": {"id": chat}}}
+
+    bot.tg.updates = lambda timeout=0: [upd(999, "/kill", 1), upd(123, "/kill", 2)]
+    bot.tg.send = lambda text: sent.append(text)
+    assert bot.poll_once() == 1
+    assert engine.kill_switch is True
+    assert len(sent) == 1
+    engine.set_kill(False)
+    bot.tg.updates = lambda timeout=0: [upd(999, "/unkill", 3)]
+    assert bot.poll_once() == 0
+    assert engine.kill_switch is False
+
+
+def test_alert_channels_foreground_surface_failures(monkeypatch):
+    """Foreground alert sends raise on failure (alert-test); background stay quiet."""
+    import smtplib
+    import threading
+
+    from friday.alerts import EmailChannel
+    from friday.brokers.alpaca import AlpacaPaperBroker
+    from friday.telegram import TelegramChannel
+
+    def boom(*a, **k):
+        raise OSError("smtp down")
+
+    monkeypatch.setattr(smtplib, "SMTP_SSL", boom)
+    with pytest.raises(OSError):
+        EmailChannel("u@example.com", "pw", background=False)("critical", "test")
+    EmailChannel("u@example.com", "pw", background=True)("critical", "test")  # must not raise
+
+    class FakeTG:
+        def send(self, text):
+            raise RuntimeError("tg down")
+
+    with pytest.raises(RuntimeError):
+        TelegramChannel(FakeTG(), background=False)("critical", "test")
+    TelegramChannel(FakeTG(), background=True)("critical", "test")  # must not raise
+
+    # Alpaca day_pnl is unrealised P&L (not account equity) and stops are public.
+    import friday.brokers.alpaca as alpaca_mod
+
+    class Resp:
+        def __init__(self, payload):
+            self._p = payload
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._p
+
+    payload = [{"symbol": "AAPL", "qty": "2", "avg_entry_price": "100",
+                "current_price": "110", "unrealized_pl": "20"},
+               {"symbol": "MSFT", "qty": "1", "avg_entry_price": "50",
+                "current_price": "45", "unrealized_pl": "-5"}]
+    monkeypatch.setattr(alpaca_mod.requests, "get",
+                        lambda url, headers=None, timeout=None: Resp(payload))
+    b = object.__new__(AlpacaPaperBroker)
+    b.key, b.secret, b._lock, b._positions, b.stops = "k", "s", threading.Lock(), {}, {}
+    assert b.day_pnl() == pytest.approx(15.0)
+    b.set_stop("AAPL", 95.0)
+    assert b.stops["AAPL"] == 95.0
+
+
+def test_voice_phrase_emitted_after_wake():
+    """After a clap, a full phrase window is recognised and emitted once."""
+    import queue
+
+    import numpy as np
+
+    from friday.voice import VoiceManager
+    events = queue.Queue()
+    vm = VoiceManager(events, {}, recognizer=lambda samples, sr: "Status")
+    loud = np.full((4096, 1), 0.5, dtype=np.float32)
+    vm._on_audio(loud, 4096, None, None)  # clap -> wake
+    for _ in range(7):                    # >1.6s of phrase audio
+        vm._on_audio(loud, 4096, None, None)
+    kinds = []
+    while not events.empty():
+        kinds.append(events.get())
+    assert ("wake", "clap") in kinds
+    assert ("phrase", "status") in kinds
+    assert vm._wake is False
+
+
+def test_sentiment_observations_deduped_per_day():
+    """Multiple readings same day/symbol count once (the latest one)."""
+    from friday.sentiment_check import observations
+    rows = [(1, "2026-01-05T10:00:00+00:00", "IN", "RELIANCE", 0.5, "bullish", "x", 3),
+            (2, "2026-01-05T15:00:00+00:00", "IN", "RELIANCE", -0.5, "bearish", "y", 4)]
+    prices = [("2026-01-05", "IN", "RELIANCE", 100.0), ("2026-01-06", "IN", "RELIANCE", 110.0)]
+    obs = observations(rows, prices)
+    assert len(obs) == 1
+    assert obs[0]["label"] == "bearish"
+
+
+def test_api_rejects_non_object_json(cfg, db, engine):
+    """POST /command with a JSON array or garbage gets a clean 400, not a crash."""
+    import http.client
+
+    from friday.api import make_server, serve_in_thread
+    srv = make_server(cfg, db, engine, "127.0.0.1", 0, "")
+    serve_in_thread(srv)
+    port = srv.server_address[1]
+    try:
+        for body in ("[1,2]", "{bad json"):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("POST", "/command", body=body,
+                         headers={"Content-Type": "application/json"})
+            resp = conn.getresponse()
+            resp.read()
+            conn.close()
+            assert resp.status == 400, body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_env_float_fallback(monkeypatch):
+    """Bogus numeric env values fall back to defaults instead of crashing."""
+    import main
+    monkeypatch.setenv("CLAP_SENSITIVITY", "high")
+    assert main._env_float("CLAP_SENSITIVITY", 1.0) == 1.0
+    monkeypatch.setenv("CLAP_SENSITIVITY", "2.5")
+    assert main._env_float("CLAP_SENSITIVITY", 1.0) == 2.5
+    monkeypatch.delenv("CLAP_SENSITIVITY", raising=False)
+    assert main._env_float("CLAP_SENSITIVITY", 1.0) == 1.0
+
+
+def test_voice_start_survives_bad_device(monkeypatch):
+    """InputStream() raising (bad device) -> start() False, no exception."""
+    import queue
+
+    import friday.voice as voice_mod
+    from friday.voice import VoiceManager
+
+    class BoomSD:
+        @staticmethod
+        def InputStream(**kw):
+            raise RuntimeError("no such device")
+
+    monkeypatch.setattr(voice_mod, "_AUDIO_OK", True)
+    monkeypatch.setattr(voice_mod, "sd", BoomSD)
+    vm = VoiceManager(queue.Queue(), {})
+    assert vm.start() is False
+    assert vm._stream is None
+
+
+def test_empty_log_message_does_not_crash_displays(cfg, db, engine, capsys):
+    """An event with an empty message must not IndexError logs/status."""
+    import main
+    db.log("warn", "")
+    main.cmd_logs(cfg, db, None, engine)
+    main.cmd_status(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "event log" in out
+
+
+def test_dashboard_token_prompt_once():
+    """The live dashboard asks for the API token at most once per page load."""
+    from friday.dashboard import render_page
+    html = render_page(None, live=True)
+    assert "tokenAsked" in html

@@ -15,7 +15,7 @@ from ..db import DB
 from ..models import Market
 from ..notify import Notifier
 from ..watchlist import all_watch
-from .news import yf_news
+from .news import _REGION, yf_news
 
 try:
     from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
@@ -97,7 +97,8 @@ class ResearchAgent:
     def from_config(cls, cfg: Config, db: DB, notifier: Notifier) -> "ResearchAgent":
         llm_fn = None
         if cfg.gemini_api_key or cfg.anthropic_api_key:
-            llm_fn = lambda sym, heads: _llm_score(cfg, sym, heads)
+            def llm_fn(sym, heads):
+                return _llm_score(cfg, sym, heads)
         return cls(cfg, db, notifier, llm_fn)
 
     def run(self, market: Market) -> dict[str, dict]:
@@ -105,7 +106,7 @@ class ResearchAgent:
         results: dict[str, dict] = {}
         for sym in watch:
             try:
-                headlines = yf_news(_ticker(market, sym), count=8, region=market.value)
+                headlines = yf_news(_ticker(market, sym), count=8, region=_REGION.get(market.value, "US"))
             except Exception:
                 headlines = []
             max_age = self.cfg.research_max_age_min

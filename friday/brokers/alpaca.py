@@ -23,7 +23,7 @@ class AlpacaPaperBroker(Broker):
         self.secret = secret
         self._lock = threading.Lock()
         self._positions: dict[str, Position] = {}
-        self._stops: dict[str, float] = {}
+        self.stops: dict[str, float] = {}  # public like PaperBroker.stops: the engine monitors these
         self._refresh_positions()
 
     def _headers(self) -> dict:
@@ -70,17 +70,29 @@ class AlpacaPaperBroker(Broker):
                     for sym, p in self._positions.items()}
 
     def day_pnl(self) -> float:
+        """Unrealised P&L of open positions (the engine adds today's realised
+        P&L itself). Sums each position's unrealized_pl from the positions
+        payload — NOT account equity, which is a balance, not a P&L."""
         try:
-            r = requests.get(f"{_BASE}/account", headers=self._headers(), timeout=30)
+            r = requests.get(f"{_BASE}/positions", headers=self._headers(), timeout=30)
             r.raise_for_status()
-            return float(r.json().get("equity", 0) or 0)
+            total = 0.0
+            for p in r.json():
+                if p.get("unrealized_pl") not in (None, ""):
+                    total += float(p["unrealized_pl"])
+                else:
+                    qty = float(p.get("qty", 0) or 0)
+                    avg = float(p.get("avg_entry_price", 0) or 0)
+                    cur = float(p.get("current_price", avg) or avg)
+                    total += qty * (cur - avg)
+            return total
         except Exception:
             return 0.0
 
     def set_stop(self, symbol: str, stop_price: float) -> None:
         with self._lock:
-            self._stops[symbol] = float(stop_price)
+            self.stops[symbol] = float(stop_price)
 
     def remove_stop(self, symbol: str) -> None:
         with self._lock:
-            self._stops.pop(symbol, None)
+            self.stops.pop(symbol, None)

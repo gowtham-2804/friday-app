@@ -89,6 +89,9 @@ class Job:
     run_every_seconds: float | None = None  # overrides interval_s when set
     record: callable = None         # called with run metadata after each run
     last_run: float = 0.0
+    runs: int = 0                   # cumulative runs in this process
+    errors: int = 0                 # cumulative failures in this process
+    last_error: str = ""
 
     @property
     def period(self) -> float:
@@ -100,6 +103,7 @@ class Scheduler:
     jobs: list[Job] = field(default_factory=list)
     _stop: threading.Event = field(default_factory=threading.Event)
     _thread: threading.Thread | None = None
+    _count_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def add(self, job: Job) -> None:
         self.jobs.append(job)
@@ -129,35 +133,69 @@ class Scheduler:
             job.last_run = now
             threading.Thread(target=self._run_job, args=(job,), daemon=True).start()
 
+    def _record(self, job: Job, meta: dict) -> None:
+        if job.record is None:
+            return
+        try:
+            job.record(meta)
+        except Exception as e:
+            # Never swallow silently: a job that cannot record is a problem
+            # worth seeing in the console.
+            import sys as _sys
+
+            print(f"[scheduler] job {job.name} could not record run metadata: "
+                  f"{type(e).__name__}: {e}", file=_sys.stderr)
+
     def _run_job(self, job: Job) -> None:
+        # The meta handed to job.record() carries per-invocation DELTAS:
+        # runs=0/errors=0 while running, runs=1 on completion, errors=1 only
+        # when this run failed. Persistent cumulative counters are the
+        # recorder's job (see friday/core.py _recorder, which adds the deltas
+        # onto the previously stored counts); job.runs/job.errors keep the
+        # in-process totals for anything inspecting the scheduler directly.
         start = time.time()
         meta = {"running": True, "ok": True, "last_run": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "detail": "", "seconds": 0.0, "runs": 0, "errors": 0, "last_error": ""}
+                "detail": "", "seconds": 0.0, "runs": 0, "errors": 0, "last_error": job.last_error}
+        self._record(job, meta)  # publish running=True before the work starts
+        failed = False
         try:
             detail = job.fn()
             if detail is not None:
                 meta["detail"] = str(detail)
             meta["ok"] = True
         except Exception as e:  # a crashed agent raises a critical alert, not a crash
+            failed = True
             meta["ok"] = False
-            meta["errors"] += 1
             meta["last_error"] = f"{type(e).__name__}: {str(e)[:200]}"
         finally:
             meta["seconds"] = time.time() - start
             meta["running"] = False
-            meta["runs"] += 1
-            if job.record is not None:
-                try:
-                    job.record(meta)
-                except Exception as e:
-                    # Never swallow silently: a job that cannot record is a problem
-                    # worth seeing in the console.
-                    import sys as _sys
+            meta["runs"] = 1
+            meta["errors"] = 1 if failed else 0
+            with self._count_lock:
+                job.runs += 1
+                if failed:
+                    job.errors += 1
+                    job.last_error = meta["last_error"]
+            self._record(job, meta)
 
-                    print(f"[scheduler] job {job.name} could not record run metadata: "
-                          f"{type(e).__name__}: {e}", file=_sys.stderr)
+    def _wait_seconds(self, now: float | None = None) -> float:
+        """Seconds until the next job is due, clamped to [0.05, 20].
+
+        Sleeping a fixed 20s would throttle any job configured faster than
+        20s (a 10s job would really run every ~20s) and delay odd intervals.
+        """
+        now = time.time() if now is None else now
+        waits = []
+        for job in self.jobs:
+            if job.run_at_open and job.last_run == 0.0:
+                return 0.05
+            waits.append(job.last_run + job.period - now)
+        if not waits:
+            return 20.0
+        return min(20.0, max(0.05, min(waits)))
 
     def _loop(self) -> None:
         while not self._stop.is_set():
             self.tick()
-            self._stop.wait(20)
+            self._stop.wait(self._wait_seconds())
