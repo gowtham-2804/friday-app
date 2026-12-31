@@ -7,8 +7,8 @@ start_core returns None and the second window steps aside.
 Agent roster: 17 agents per market (data, news, research, signals, summary,
 heartbeat, stop-monitor, price-check, trend-scan, sentiment-check, pnl-report,
 position-audit, news-pulse, risk-scan, scoreboard, gap-report, research-digest)
-plus shared agents (heartbeat, core-alive, risk-monitor, weekly-digest, telegram)
-— 72 agents in total (4 markets) without Telegram configured.
+plus shared agents (heartbeat, core-alive, risk-monitor, weekly-digest)
+— 72 agents in total (4 markets).
 """
 
 from __future__ import annotations
@@ -30,7 +30,6 @@ from .models import Market
 from .notify import Notifier
 from .scheduler import Job, Scheduler, is_open
 from .sentiment_check import analyse, observations
-from .telegram import CommandBot
 from .watchlist import WATCHLIST, all_watch, yf_symbol
 
 
@@ -423,7 +422,7 @@ def _research_digest_job(cfg, db, notifier, engine, market: Market):
 
 def _heartbeat_job(cfg, db):
     def fn():
-        ping(cfg, db)
+        ping(db)
         return "alive"
 
     return _market_job("heartbeat", fn, 300.0, db)
@@ -431,7 +430,7 @@ def _heartbeat_job(cfg, db):
 
 def _core_alive_job(cfg, db):
     def fn():
-        ping(cfg, db)
+        ping(db)
         db.set_state_json("agent:core-alive", {"ts": now_iso()})
         return ""
 
@@ -471,14 +470,6 @@ def _digest_job(cfg, db, notifier, engine):
     return _market_job("weekly-digest", fn, 86400.0, db)
 
 
-def _telegram_job(cfg, db, notifier, engine, bot: CommandBot):
-    def fn():
-        handled = bot.poll_once()
-        return f"{handled} command(s)"
-
-    return _market_job("telegram", fn, 10.0, db)
-
-
 # -------------------------------------------------------------------------- assembly
 
 def _market_agents(cfg, db, notifier, engine, market: Market) -> list[Job]:
@@ -514,8 +505,6 @@ def build_scheduler(cfg: Config, db: DB, notifier: Notifier, engine) -> Schedule
     sch.add(_core_alive_job(cfg, db))
     sch.add(_risk_monitor_job(cfg, db, notifier, engine))
     sch.add(_digest_job(cfg, db, notifier, engine))
-    if cfg.telegram_token and cfg.telegram_chat_id:
-        sch.add(_telegram_job(cfg, db, notifier, engine, CommandBot(cfg, db, notifier, engine)))
     return sch
 
 
@@ -590,5 +579,5 @@ def start_core(cfg: Config, db: DB, notifier: Notifier, engine) -> Core | None:
         notifier.send("critical", "FRIDAY started with the kill switch ON. No new buys.")
     if engine.halted:
         notifier.send("critical", "FRIDAY started with a risk halt active. Run: python main.py resume")
-    ping(cfg, db)
+    ping(db)
     return core

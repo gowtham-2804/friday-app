@@ -32,13 +32,8 @@ def run_checks(cfg: Config, db: DB, engine=None) -> list[tuple[str, bool, str]]:
     add("signal rules", cfg.signal_sma_days >= 20 and 0 < cfg.signal_stop_pct <= 0.5,
         f"SMA {cfg.signal_sma_days}d, stop {cfg.signal_stop_pct * 100:.0f}%")
     add("broker", True, "built-in paper simulator (all markets)")
-    channels = []
-    if cfg.telegram_token and cfg.telegram_chat_id:
-        channels.append("telegram")
-    if cfg.email_user and cfg.email_password:
-        channels.append("email")
     add("alert channels", True,
-        ", ".join(channels) if channels else "(none: alerts stay in the database)")
+        "database" + (" + desktop pop-ups" if cfg.desktop_alert_level != "off" else ""))
     try:
         trades = db.all_trades()
         orders = db.recent("orders", 1)

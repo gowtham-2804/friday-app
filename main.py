@@ -11,10 +11,10 @@ from friday.db import DB, today_utc
 from friday.engine import Engine
 from friday.models import Market, OrderIntent, Side
 from friday import autostart
-from friday.alerts import DesktopChannel, EmailChannel
+from friday.alerts import DesktopChannel
 from friday.api import make_server, serve_in_thread
 from friday.core import start_core
-from friday.digest import build_digest
+from friday.digest import build_digest, portfolio_text
 from friday.doctor import format_checks, run_checks
 from friday.heartbeat import is_alive
 from friday.holidays import describe, next_closures
@@ -24,7 +24,6 @@ from friday.lab import default_configs, index_reference, lab
 from friday.report import build_report
 from friday.sentiment_check import analyse, format_report, observations
 from friday.notify import Notifier
-from friday.telegram import Telegram, TelegramChannel, portfolio_text
 from friday.scheduler import is_open, next_open
 from friday.agents.data_agent import DataAgent
 from friday.agents.news import get_headlines
@@ -47,10 +46,6 @@ def build():
         sys.exit("Live trading is NOT implemented in this build. Set PAPER_TRADING=true.")
     db = DB(cfg.db_path)
     channels = []
-    if cfg.telegram_token and cfg.telegram_chat_id:
-        channels.append(TelegramChannel(Telegram(cfg.telegram_token, cfg.telegram_chat_id)))
-    if cfg.email_user and cfg.email_password:
-        channels.append(EmailChannel(cfg.email_user, cfg.email_password, cfg.email_to))
     if sys.platform == "win32" and cfg.desktop_alert_level != "off":
         channels.append(DesktopChannel(cfg.desktop_alert_level))
     notifier = Notifier(db, channels)
@@ -62,7 +57,7 @@ def build():
 
 
 def announce_stop(notifier, how: str = "you pressed Ctrl + C"):
-    """Clean shutdown message. Channels send synchronously so the email goes out before we exit."""
+    """Clean shutdown message. Channels send synchronously so the final pop-up shows before we exit."""
     for ch in notifier.channels:
         if hasattr(ch, "background"):
             ch.background = False
@@ -309,32 +304,10 @@ def cmd_sweep(cfg, db, notifier, engine):
         print("(In a falling market, any rule that sits in cash 'beats' holding, so one good period means little.)")
 
 
-def cmd_telegram_setup(cfg, db, notifier, engine):
-    if not cfg.telegram_token:
-        print("Add TELEGRAM_BOT_TOKEN=<token from @BotFather> to your .env, save, then run this again.")
-        return
-    tg = Telegram(cfg.telegram_token)
-    chats = [u["message"]["chat"]["id"] for u in tg.updates(0) if "message" in u]
-    if not chats:
-        print("Open Telegram, search for your bot, press Start and send 'hi'. Then run this command again.")
-        return
-    tg.chat_id = str(chats[-1])
-    tg.send("FRIDAY connected ✅ Send /help for commands.")
-    line = f"TELEGRAM_CHAT_ID={tg.chat_id}"
-    try:
-        existing = open(".env").read()
-        if "TELEGRAM_CHAT_ID=" in existing and "TELEGRAM_CHAT_ID=\n" not in existing + "\n":
-            print("Connected. TELEGRAM_CHAT_ID is already in .env.")
-            return
-        open(".env", "a").write("\n" + line + "\n")
-        print("Connected and saved to .env:", line)
-    except OSError:
-        print("Connected. Add this line to your .env yourself:", line)
-
-
 def cmd_alert_test(cfg, db, notifier, engine):
     if not notifier.channels:
-        print("No alert channel is set up. Add EMAIL_USER and EMAIL_APP_PASSWORD to .env (see README).")
+        print("No pop-up channel is active (desktop pop-ups are Windows-only and "
+              "DESKTOP_ALERT_LEVEL is not off). Alerts are still recorded in the database.")
         return
     for ch in notifier.channels:
         name = type(ch).__name__
@@ -388,12 +361,8 @@ def cmd_config(cfg, db, notifier, engine):
           f"min headlines {cfg.signal_min_headlines}")
     print("\nalert channels:")
     ch = []
-    if cfg.telegram_token and cfg.telegram_chat_id:
-        ch.append("telegram")
-    if cfg.email_user and cfg.email_password:
-        ch.append("email")
-    if cfg.healthcheck_url:
-        ch.append("healthchecks.io")
+    if cfg.desktop_alert_level != "off":
+        ch.append("desktop pop-ups")
     print("  " + (", ".join(ch) if ch else "(none: alerts stay in the database)"))
 
 
@@ -872,7 +841,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("yfinance").setLevel(logging.CRITICAL)   # we handle missing Yahoo data ourselves; keep the log readable
     ap = argparse.ArgumentParser(prog="friday")
-    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "telegram-setup", "alert-test", "report", "analytics", "config", "trades", "markets", "scoreboard", "watchlist", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume", "reset", "export", "orders", "sentiment", "logs", "agents"])
+    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "alert-test", "report", "analytics", "config", "trades", "markets", "scoreboard", "watchlist", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume", "reset", "export", "orders", "sentiment", "logs", "agents"])
     ap.add_argument("arg", nargs="?", help="for 'autostart': on | off | status | for 'reset': IN|US|CRYPTO|UK|all")
     ap.add_argument("--minimized", action="store_true", help="app: start minimised, listening in the background")
     ap.add_argument("--server", default="", help="app: connect to a FRIDAY server, e.g. http://100.x.y.z:8765")
@@ -885,7 +854,7 @@ if __name__ == "__main__":
     if a.cmd == "autostart":
         sys.exit(cmd_autostart(a.arg or "status"))
     cfg, db, notifier, engine = build()
-    {"run": cmd_run, "demo": cmd_demo, "prices": cmd_prices, "news": cmd_news, "research": cmd_research, "signals": cmd_signals, "backtest": cmd_backtest, "positions": cmd_positions, "sweep": cmd_sweep, "telegram-setup": cmd_telegram_setup, "alert-test": cmd_alert_test, "report": cmd_report, "lab": cmd_lab, "sentiment-check": cmd_sentiment_check, "dashboard": cmd_dashboard, "digest": cmd_digest, "doctor": cmd_doctor, "serve": cmd_serve, "app": cmd_app, "voice-test": cmd_voice_test, "clap-calibrate": cmd_clap_calibrate, "status": cmd_status,
+    {"run": cmd_run, "demo": cmd_demo, "prices": cmd_prices, "news": cmd_news, "research": cmd_research, "signals": cmd_signals, "backtest": cmd_backtest, "positions": cmd_positions, "sweep": cmd_sweep, "alert-test": cmd_alert_test, "report": cmd_report, "lab": cmd_lab, "sentiment-check": cmd_sentiment_check, "dashboard": cmd_dashboard, "digest": cmd_digest, "doctor": cmd_doctor, "serve": cmd_serve, "app": cmd_app, "voice-test": cmd_voice_test, "clap-calibrate": cmd_clap_calibrate, "status": cmd_status,
      "kill": cmd_kill, "unkill": cmd_unkill,
      "resume": cmd_resume, "reset": cmd_reset, "analytics": cmd_analytics,
      "export": cmd_export,

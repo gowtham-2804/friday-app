@@ -107,3 +107,30 @@ def _pretty(day: str) -> str:
         return date.fromisoformat(day).strftime("%a %d %b")
     except ValueError:
         return day
+
+
+def portfolio_text(engine) -> str:
+    """Compact live portfolio summary shared by the status command and briefing."""
+    lines = []
+    for m in Market:
+        b = engine.brokers.get(m)
+        if b is None:
+            continue
+        positions = b.get_positions()
+        prices = engine.db.last_prices(m.value)
+        total_unreal = 0.0
+        lines.append(f"{m.value}: " + (f"{len(positions)} open" if positions else "no positions"))
+        for sym, p in positions.items():
+            stop = getattr(b, "stops", {}).get(sym)
+            last = prices.get(sym)
+            unreal = p.qty * (last - p.avg_price) if last is not None else None
+            if unreal is None:
+                unreal_s = ""
+            else:
+                total_unreal += unreal
+                unreal_s = f"  unrealised {unreal:+.2f}"
+            lines.append(f"  {sym:11} qty {p.qty:>6}  avg {p.avg_price:>10.2f}  "
+                         f"stop {stop if stop else '-'}{unreal_s}")
+        if positions and total_unreal:
+            lines.append(f"  {m.value} unrealised total: {total_unreal:+.2f}")
+    return "\n".join(lines) if lines else "(no brokers loaded)"

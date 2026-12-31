@@ -85,13 +85,7 @@ class Config:
     cost_uk_pct: float = 0.0015
 
     # alerts
-    telegram_token: str = ""
-    telegram_chat_id: str = ""
-    email_user: str = ""
-    email_password: str = ""
-    email_to: str = ""
     desktop_alert_level: str = "critical"
-    healthcheck_url: str = ""
 
     # watch
     watch_extra: bool = False
@@ -163,12 +157,6 @@ def load_config(path: str = ".env") -> Config:
         cost_us_pct=_f(g("COST_US_PCT"), 0.001),
         cost_crypto_pct=_f(g("COST_CRYPTO_PCT"), 0.002),
         cost_uk_pct=_f(g("COST_UK_PCT"), 0.0015),
-        telegram_token=g("TELEGRAM_BOT_TOKEN"),
-        telegram_chat_id=g("TELEGRAM_CHAT_ID"),
-        email_user=g("EMAIL_USER"),
-        email_password=g("EMAIL_APP_PASSWORD"),
-        email_to=g("EMAIL_TO"),
         desktop_alert_level=g("DESKTOP_ALERT_LEVEL", "critical"),
-        healthcheck_url=g("HEALTHCHECK_URL"),
         watch_extra=_b(g("WATCH_EXTRA")),
     )

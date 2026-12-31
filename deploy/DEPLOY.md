@@ -19,8 +19,8 @@ Edit `.env` on the server:
 - `FRIDAY_API_HOST=0.0.0.0` if you reach the server over a private network
   such as Tailscale (the default `127.0.0.1` keeps it on the box only)
 - `FRIDAY_API_PORT=8765` (default)
-- Optional alert channels: `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`,
-  `EMAIL_USER`/`EMAIL_APP_PASSWORD`, `HEALTHCHECK_URL`
+- Nothing else: alerts are recorded in the database (there are no external
+  alert keys to configure)
 
 Run the checks, then start it in the foreground once to see it come up:
 
