@@ -111,6 +111,7 @@ class Scheduler:
     # Guards job.runs/errors/skipped/running updates across the tick thread
     # and the per-run worker threads.
     _count_lock: threading.Lock = field(default_factory=threading.Lock)
+    on_skip: callable = None        # optional (name, skipped) hook per overlap-skip
 
     def add(self, job: Job) -> None:
         self.jobs.append(job)
@@ -159,6 +160,12 @@ class Scheduler:
                                    "detail": "skipped: previous run still running",
                                    "seconds": 0.0, "runs": 0, "errors": 0, "skipped": 1,
                                    "last_error": job.last_error})
+                if self.on_skip is not None:
+                    try:
+                        self.on_skip(job.name, skipped)
+                    except Exception as e:  # noqa: BLE001 -- alerting must never break the skip path
+                        print(f"[scheduler] job {job.name} skip-alert hook failed: "
+                              f"{type(e).__name__}: {e}", file=sys.stderr)
                 continue
             try:
                 threading.Thread(target=self._run_job, args=(job,), daemon=True).start()

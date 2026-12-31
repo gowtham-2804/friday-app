@@ -19,10 +19,16 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt ruff
+          pip install -r requirements.txt ruff pytest-cov
       - name: Ruff (E9 + F gate, see ruff.toml)
         run: ruff check .
       - name: Compile all sources
         run: python -m compileall -q friday main.py tests
       - name: Pytest (fully offline)
-        run: python -m pytest -q
+        run: python -m pytest -q --cov=friday --cov-report=term --cov-report=xml:coverage.xml
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.python-version }}
+          path: coverage.xml

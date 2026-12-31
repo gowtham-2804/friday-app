@@ -6,7 +6,7 @@ import threading
 import time as time_module
 from datetime import UTC
 
-from friday import autostart
+from friday import __version__, autostart
 from friday.agents.data_agent import DataAgent
 from friday.agents.news import get_headlines
 from friday.agents.research_agent import ResearchAgent
@@ -787,10 +787,65 @@ def cmd_reset(cfg, db, notifier, engine):
     print(f"Done. {total} market(s) reset. Trade history is preserved.")
 
 
+def cmd_backup(cfg, db, notifier, engine):
+    """Write a timestamped SQLite backup into backups/ (safe while running).
+
+    Mirrors deploy/backup.sh: the online-backup API into
+    friday-YYYYMMDD-HHMMSS.db, pruning backups older than 14 days.
+    Optional argument: destination directory (default: backups/).
+    """
+    import sqlite3
+    from datetime import datetime
+
+    dest_dir = OPTIONS.get("backup_dest") or "backups"
+    os.makedirs(dest_dir, exist_ok=True)
+    out = os.path.join(dest_dir, f"friday-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db")
+    dst = sqlite3.connect(out)
+    try:
+        with db._lock:
+            db._conn.backup(dst)
+    finally:
+        dst.close()
+    pruned = 0
+    cutoff = time_module.time() - 14 * 86400
+    for name in os.listdir(dest_dir):
+        if name.startswith("friday-") and name.endswith(".db"):
+            path = os.path.join(dest_dir, name)
+            try:
+                if os.path.getmtime(path) < cutoff:
+                    os.remove(path)
+                    pruned += 1
+            except OSError:
+                continue
+    print(f"backup written: {out} ({os.path.getsize(out):,} bytes)"
+          + (f", pruned {pruned} old backup(s)" if pruned else ""))
+
+
 def cmd_status(cfg, db, notifier, engine):
     print("kill switch:", "ON" if engine.kill_switch else "off", "| halted:", "YES" if engine.halted else "no")
     for m in Market:
         print(f"{m.value} market open now: {is_open(m)}")
+    from datetime import datetime as _dt
+
+    from friday.viewmodel import human_gap
+
+    started = db.get_state("core_started")
+    if started:
+        try:
+            start_dt = _dt.fromisoformat(str(started))
+            if start_dt.tzinfo is None:
+                start_dt = start_dt.replace(tzinfo=UTC)
+            print(f"uptime: {human_gap((_dt.now(UTC) - start_dt).total_seconds())} (since {started})")
+        except (ValueError, TypeError):
+            pass
+    stops = db.get_state_json("downtime_log", []) or []
+    try:
+        if isinstance(stops, list) and stops:
+            last_stop = stops[-1] if isinstance(stops[-1], dict) else {}
+            print(f"last downtime: {human_gap(float(last_stop.get('seconds', 0) or 0))} "
+                  f"(stopped {last_stop.get('to', '?')}) · {len(stops)} recorded stop(s)")
+    except (ValueError, TypeError):
+        pass
     print()
     print(portfolio_text(engine))
     print("\nRecent orders (newest first):")
@@ -844,7 +899,8 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("yfinance").setLevel(logging.CRITICAL)   # we handle missing Yahoo data ourselves; keep the log readable
     ap = argparse.ArgumentParser(prog="friday")
-    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "alert-test", "report", "analytics", "config", "trades", "markets", "scoreboard", "watchlist", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume", "reset", "export", "orders", "sentiment", "logs", "agents"])
+    ap.add_argument("--version", action="version", version=f"FRIDAY {__version__} (paper-only trading core)")
+    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "alert-test", "report", "analytics", "config", "trades", "markets", "scoreboard", "watchlist", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume", "reset", "export", "orders", "sentiment", "logs", "agents", "backup"])
     ap.add_argument("arg", nargs="?", help="for 'autostart': on | off | status | for 'reset': IN|US|CRYPTO|UK|all")
     ap.add_argument("--minimized", action="store_true", help="app: start minimised, listening in the background")
     ap.add_argument("--server", default="", help="app: connect to a FRIDAY server, e.g. http://100.x.y.z:8765")
@@ -853,7 +909,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
     OPTIONS.update(minimized=a.minimized, server=a.server, days=a.days,
                    reset_target=a.arg or "", export_kind=a.arg or "",
-                   digest_send=a.send)
+                   digest_send=a.send, backup_dest=a.arg or "")
     if a.cmd == "autostart":
         sys.exit(cmd_autostart(a.arg or "status"))
     cfg, db, notifier, engine = build()
@@ -862,7 +918,7 @@ if __name__ == "__main__":
      "resume": cmd_resume, "reset": cmd_reset, "analytics": cmd_analytics,
      "export": cmd_export,
      "orders": cmd_orders, "sentiment": cmd_sentiment, "logs": cmd_logs,
-     "agents": cmd_agents,
+     "agents": cmd_agents, "backup": cmd_backup,
      "holidays": cmd_holidays, "config": cmd_config, "trades": cmd_trades,
      "markets": cmd_markets, "scoreboard": cmd_scoreboard,
      "watchlist": cmd_watchlist}[a.cmd](cfg, db, notifier, engine)
