@@ -411,7 +411,7 @@ def test_ui_from_snapshot_photo_math():
     assert "2 open position(s), 2 protected by a stop-loss" in ui["summary"]
     assert "KILL SWITCH ON" in ui["summary"]
     # a market with no positions shows a signed zero on its card, not "-"
-    assert [m for m in ui["markets"] if m["code"] == "CRYPTO"][0]["unrealized_fmt"] == "+$0.00"
+    assert next(m for m in ui["markets"] if m["code"] == "CRYPTO")["unrealized_fmt"] == "+$0.00"
 
 
 def test_local_source_snapshot_has_ui(cfg, db, engine):
@@ -429,14 +429,14 @@ def test_local_source_snapshot_has_ui(cfg, db, engine):
     assert snap["paper"] is True
     json.dumps(snap)  # must survive the wire to RemoteSource / the browser
     ui = snap["ui"]
-    row = [r for r in ui["positions"] if r["symbol"] == "RELIANCE"][0]
+    row = next(r for r in ui["positions"] if r["symbol"] == "RELIANCE")
     assert row["above_stop_fmt"] == "9.52%"       # (105-95)/105
     assert row["unrealized_fmt"] == "+₹25.00"     # 5 * (105-100)
     assert ui["agents"][0]["name"] == "IN-data"
     assert ui["agents_healthy"] == 1 and ui["agents_total"] == 1
     assert ui["sentiment_experiment"]["target"] == 30
     assert "sentiment_experiment" in ui
-    in_card = [m for m in ui["markets"] if m["code"] == "IN"][0]
+    in_card = next(m for m in ui["markets"] if m["code"] == "IN")
     assert in_card["label"] == "India (NSE)"
     assert in_card["n_positions"] == 1 and in_card["n_protected"] == 1
     assert ui["counts"]["trades"] == 0
@@ -649,8 +649,8 @@ def test_analytics_days_option(cfg, db, engine, capsys):
 
 # -------------------------------------------------------------------------- roster
 
-from friday.core import build_scheduler  # noqa: E402
-from friday.watchlist import WATCH_EXTRA, WATCHLIST, all_watch, yf_symbol  # noqa: E402
+from friday.core import build_scheduler
+from friday.watchlist import WATCH_EXTRA, WATCHLIST, all_watch, yf_symbol
 
 
 def test_scan_universe_coverage():
@@ -814,9 +814,9 @@ def test_analytics_risk_summary(cfg, db, engine):
 
 # -------------------------------------------------------------------------- holidays
 
-from datetime import date as _date  # noqa: E402
+from datetime import date as _date
 
-from friday.holidays import (  # noqa: E402
+from friday.holidays import (
     easter_sunday,
     holidays_for,
     is_holiday,
@@ -1157,10 +1157,11 @@ def test_app_live_flag_uses_heartbeat(cfg, db, engine):
     """The app window's 'live' flag is True when the heartbeat says FRIDAY is alive,
     even if this window did not start the core (watcher mode)."""
     from friday.api import LocalSource
-    from friday.heartbeat import ping
+    from friday.heartbeat import is_alive, ping
     ping(db)                               # simulate a running core's heartbeat
-    # watcher mode: core is None, but heartbeat is fresh -> live must be True
-    live = (None is not None) or __import__("friday.heartbeat", fromlist=["is_alive"]).is_alive(db)
+    # watcher mode: no core started in this window, but heartbeat fresh -> live True
+    core = None
+    live = core is not None or is_alive(db)
     assert live is True
     src = LocalSource(cfg, db, engine, live=live)
     assert src.snapshot()["alive"] is True
@@ -1799,7 +1800,7 @@ def test_data_agent_batch_download_and_fallback(cfg, db, monkeypatch):
 def test_weekly_digest_sent_once_per_monday(cfg, db, engine, monkeypatch):
     from datetime import date
 
-    import friday.core as core
+    from friday import core
     monkeypatch.setattr(core, "today_utc", lambda: date(2026, 12, 28))  # a Monday
     n = StubNotifier(db)
     job = core._digest_job(cfg, db, n, engine)

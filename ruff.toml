@@ -1,15 +1,19 @@
 # Ruff gate for CI (and local `ruff check .` runs). Started as E9+F
-# (syntax + pyflakes); widened incrementally as categories were fixed:
-# I (import sorting), UP017 (datetime.UTC), RUF059 (unused unpacked vars)
-# cleaned up and locked in first. BLE001/S110 followed: remaining broad
-# excepts are FRIDAY's designed resilience (a crashed agent raises an
-# alert, not a crash; GUI/viewmodel/Yahoo/audio boundaries degrade
+# (syntax + pyflakes); widened incrementally, category by category, until
+# the codebase is clean under Ruff's full default ruleset as well
+# (`ruff check . --isolated` also passes). Highlights: I (import sorting),
+# UP (pyupgrade incl. datetime.UTC), RUF (ruff-specific), SIM114/SIM115,
+# PLW1510, PLR0133/PLR0402 fixed outright. BLE001/S110/S112: remaining
+# broad excepts are FRIDAY's designed resilience (a crashed agent raises
+# an alert, not a crash; GUI/viewmodel/Yahoo/audio boundaries degrade
 # gracefully), so each carries a justified per-site noqa -- new blind
 # excepts must add one consciously. Genuine fixes landed too (dotenv
-# import narrowed to ImportError; Core.shutdown now logs failures to
-# stderr instead of bare pass). Fix a category fully, then add it here;
-# never weaken this to silence new code.
+# import narrowed to ImportError; Core.shutdown logs failures to stderr
+# instead of bare pass). SIM105 (contextlib.suppress) is deliberately not
+# selected: suppress() would hide the same handlers less explicitly.
+# Fix a category fully, then add it here; never weaken this to silence
+# new code.
 target-version = "py311"
 
 [lint]
-select = ["E9", "F", "I", "UP017", "RUF059", "BLE001", "S110"]
+select = ["E9", "F", "I", "UP", "RUF", "SIM114", "SIM115", "BLE001", "S110", "S112", "PLW1510", "PLR0133", "PLR0402"]

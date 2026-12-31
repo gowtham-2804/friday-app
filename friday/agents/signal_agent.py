@@ -63,7 +63,7 @@ class SignalAgent:
         self.engine = engine
 
     @classmethod
-    def from_config(cls, cfg: Config, db: DB, engine: Engine) -> "SignalAgent":
+    def from_config(cls, cfg: Config, db: DB, engine: Engine) -> SignalAgent:
         return cls(cfg, db, engine)
 
     def run(self, market: Market) -> list[dict]:
@@ -96,7 +96,7 @@ class SignalAgent:
                                      reason=f"trend broke ({price:.2f} below {TREND_AVG_DAYS}d avg {sma_short:.2f})")
                 d = self.engine.submit(intent)
                 return {"symbol": sym, "action": "sell", "executed": d.approved,
-                        "reason": d.reason if d.approved else d.reason}
+                        "reason": d.reason}
             return {"symbol": sym, "action": "hold", "executed": False,
                     "reason": "holding; trend and sentiment intact"}
 

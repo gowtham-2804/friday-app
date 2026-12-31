@@ -19,7 +19,7 @@ class SingleInstance:
             return True
         try:
             os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-            self._fh = open(self.path, "a+")
+            self._fh = open(self.path, "a+")  # noqa: SIM115 -- handle stays open while lock held
         except OSError:
             return False
         if sys.platform == "win32":

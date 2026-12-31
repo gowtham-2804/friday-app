@@ -67,7 +67,7 @@ class DataAgent:
                     price = float(vals.iloc[-1])
                     if price > 0:
                         out[t] = price
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S112
                 continue
         return out
 

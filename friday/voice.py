@@ -161,7 +161,7 @@ class VoiceManager:
             for method in ("recognize_sphinx", "recognize_google"):
                 try:
                     return getattr(engine, method)(audio).strip().lower()
-                except Exception:  # noqa: BLE001
+                except Exception:  # noqa: BLE001, S112
                     continue
         except Exception:  # noqa: BLE001, S110
             pass

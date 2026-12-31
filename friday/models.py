@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import enum
 from dataclasses import dataclass
-from typing import Optional
 
 
 class Market(enum.Enum):
@@ -36,7 +35,7 @@ class OrderIntent:
     side: Side
     qty: float
     price: float
-    stop_loss: Optional[float] = None
+    stop_loss: float | None = None
     reason: str = ""
     source: str = "manual"
 
