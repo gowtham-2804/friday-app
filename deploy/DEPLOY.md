@@ -87,8 +87,11 @@ online-backup API, so it is safe while FRIDAY is running:
 
 Backups older than 14 days are pruned automatically. Add it to cron on the
 server if you like, e.g. `0 3 * * * cd /opt/friday-app && ./deploy/backup.sh`.
-To restore, stop FRIDAY, replace `friday.db` with a backup copy, and start
-again.
+FRIDAY also writes one backup a day by itself (`daily-backup` agent into
+`./backups/`, 14-day pruning). To restore, stop FRIDAY, then run
+`python main.py restore backups/friday-<timestamp>.db` (a safety backup of
+the current database is taken first), or replace `friday.db` with a backup
+copy manually, and start again.
 
 ## 5. Updating
 

@@ -7,8 +7,10 @@ database keeps every order, price, sentiment row and state key untouched.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import threading
+import time
 from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from typing import Any
@@ -217,3 +219,76 @@ class DB:
 
     def set_state_json(self, key: str, value: Any) -> None:
         self.set_state(key, json.dumps(value))
+
+    # ---------- backup / restore ----------
+
+    def backup_to(self, dest_dir: str, keep_days: int = 14) -> tuple[str, int]:
+        """Write a timestamped online backup into dest_dir; prune old ones.
+
+        Returns (path, pruned_count). Safe while other threads use this
+        connection: the copy uses SQLite's online-backup API under the DB
+        lock (same mechanism as deploy/backup.sh). The file just written
+        is never pruned by this call.
+        """
+        os.makedirs(dest_dir, exist_ok=True)
+        stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+        out = os.path.join(dest_dir, f"friday-{stamp}.db")
+        suffix = 2
+        while os.path.exists(out):  # same-second backups must not overwrite each other
+            out = os.path.join(dest_dir, f"friday-{stamp}-{suffix}.db")
+            suffix += 1
+        dst = sqlite3.connect(out)
+        try:
+            with self._lock:
+                self._conn.backup(dst)
+            # Standalone single file: no -wal/-shm sidecars left next to backups.
+            dst.execute("PRAGMA journal_mode=DELETE")
+        finally:
+            dst.close()
+        pruned = 0
+        cutoff = time.time() - keep_days * 86400
+        for name in os.listdir(dest_dir):
+            if name.startswith("friday-") and name.endswith(".db"):
+                path = os.path.join(dest_dir, name)
+                if path == out:
+                    continue
+                try:
+                    if os.path.getmtime(path) < cutoff:
+                        os.remove(path)
+                        pruned += 1
+                except OSError:
+                    continue
+        return out, pruned
+
+    def restore_from(self, src_path: str) -> None:
+        """Replace this database's contents with the backup at src_path.
+
+        Validates first (FRIDAY tables present, integrity_check ok) and
+        raises ValueError without touching anything if the file is not a
+        usable FRIDAY backup. The copy uses SQLite's backup API under the
+        lock, so this connection stays valid afterwards. Callers should
+        stop the running core first: in-memory engine state would be stale.
+        """
+        if not os.path.isfile(src_path):
+            raise ValueError(f"backup file not found: {src_path}")
+        if self.path != ":memory:" and os.path.realpath(src_path) == os.path.realpath(self.path):
+            raise ValueError("refusing to restore a database onto itself")
+        src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True)
+        try:
+            tables = {r[0] for r in src.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            if "prices" not in tables or "state" not in tables:
+                raise ValueError(f"not a FRIDAY backup (missing friday tables): {src_path}")
+            bad = [r[0] for r in src.execute("PRAGMA integrity_check") if r[0] != "ok"]
+            if bad:
+                raise ValueError(f"backup failed integrity check: {bad[0]}")
+            with self._lock:
+                src.backup(self._conn)
+                self._conn.commit()
+        finally:
+            src.close()
+
+    def integrity_check(self) -> tuple[bool, str]:
+        """SQLite PRAGMA integrity_check: (True, "ok") or (False, first problem)."""
+        bad = [str(r[0]) for r in self._query("PRAGMA integrity_check") if r[0] != "ok"]
+        return (False, bad[0]) if bad else (True, "ok")
