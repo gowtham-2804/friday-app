@@ -14,7 +14,7 @@ def _set_state(state: int) -> bool:
         import ctypes
 
         return bool(ctypes.windll.kernel32.SetThreadExecutionState(state))
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
 

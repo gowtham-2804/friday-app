@@ -359,7 +359,7 @@ class FridayApp:
         for a in (self._snap or {}).get("alerts", [])[:3]:
             try:
                 msg = str(a[3]).splitlines()[0][:120]
-            except Exception:
+            except Exception:  # noqa: BLE001
                 continue
             self._append_log(f"Alert: {msg}", "sys")
 
@@ -368,7 +368,7 @@ class FridayApp:
     def _ask(self, text: str) -> str:
         try:
             return self.assistant.ask(text) or ""
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             return f"Error: {e}"
 
     def _on_command(self, _event=None) -> None:
@@ -408,7 +408,7 @@ class FridayApp:
     def _refresh(self) -> None:
         try:
             snap = self.source.snapshot()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             self.badge_run.configure(text="● FRIDAY NOT REACHABLE", fg="#ff6b64", bg=BADGE_BAD_BG)
             msg = f"not reachable: {e}"
             if msg != self._last_err:
@@ -426,7 +426,7 @@ class FridayApp:
             self._refresh_positions(ui)
             self._refresh_scoreboard(ui)
             self._refresh_alerts(snap)
-        except Exception as e:  # one bad section must not freeze the window
+        except Exception as e:  # noqa: BLE001 # one bad section must not freeze the window
             msg = f"display refresh hiccup: {e}"
             if msg != self._last_err:
                 self._append_log(msg, "sys")
@@ -434,7 +434,7 @@ class FridayApp:
         if self.state:
             try:
                 self.state.touch()
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
 
     def _refresh_header(self, snap: dict, ui: dict) -> None:
@@ -564,7 +564,7 @@ class FridayApp:
         for a in alerts:
             try:
                 level, when, msg = str(a[2]), fmt_ts(a[1]), str(a[3]).splitlines()[0]
-            except Exception:
+            except Exception:  # noqa: BLE001
                 continue
             tree.insert("", tk.END, values=(level.upper(), when, msg[:220]),
                         tags=("down",) if level == "critical" else ("warn",))
@@ -622,7 +622,7 @@ class FridayApp:
         # otherwise the app would leave the core running behind a dead window.
         try:
             self.on_quit()
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
         self.root.destroy()
 

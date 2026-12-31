@@ -75,12 +75,12 @@ class LocalSource:
                 self._exp_cache = (now, sentiment_experiment(self.db))
             base["ui"] = build_ui(self.cfg, self.db, self.engine, base,
                                   experiment=self._exp_cache[1])
-        except Exception:
+        except Exception:  # noqa: BLE001
             try:
                 from .viewmodel import ui_from_snapshot
 
                 base["ui"] = ui_from_snapshot(base)
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
         return base
 

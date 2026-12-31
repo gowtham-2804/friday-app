@@ -97,7 +97,7 @@ def fetch_info(ticker: str) -> dict:
         import yfinance as yf
 
         return normalize_info(yf.Ticker(ticker).info or {})
-    except Exception:
+    except Exception:  # noqa: BLE001
         return {}
 
 

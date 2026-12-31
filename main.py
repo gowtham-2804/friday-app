@@ -177,7 +177,7 @@ def cmd_news(cfg, db, notifier, engine):
             try:
                 for n in get_headlines(m, sym, 2):
                     print(f"  - {n['title']} ({n['publisher']})")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 print("  (news unavailable:", e, ")")
 
 
@@ -232,7 +232,7 @@ def cmd_backtest(cfg, db, notifier, engine):
                 print(f"  {sym:11} trades {r['trades']:>2}  wins {r['wins']:>2}  "
                       f"strategy {r['return_pct']:+6.1f}%  buy&hold {r['buy_hold_pct']:+6.1f}%")
                 m_totals.append((r["return_pct"], r["buy_hold_pct"], r["trades"]))
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 print(f"  {sym:11} (no data: {str(e)[:50]})")
         if m_totals:
             n = len(m_totals)
@@ -283,7 +283,7 @@ def cmd_sweep(cfg, db, notifier, engine):
         for sym in WATCHLIST[m]:
             try:
                 data[f"{m.value}:{sym}"] = yf_bars(yf_symbol(m, sym), "2y")
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
     rows = sweep(data, cost_fn=lambda k: cfg.cost_for(k.split(":")[0]))
     if not rows:
@@ -317,7 +317,7 @@ def cmd_alert_test(cfg, db, notifier, engine):
         try:
             ch("critical", "FRIDAY test alert: if you can read this, alerts work.")
             print(f"{name}: sent")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             print(f"{name}: FAILED ({type(e).__name__}: {str(e)[:150]})")
 
 
@@ -563,7 +563,7 @@ def cmd_lab(cfg, db, notifier, engine):
         for sym in watch[m]:
             try:
                 data[f"{m.value}:{sym}"] = yf_bars(yf_symbol(m, sym), "5y")
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
     rows = lab(data, cost_fn=lambda k: cfg.cost_for(k.split(":")[0]))
     if not rows or rows[0]["stocks"] == 0:
@@ -578,7 +578,7 @@ def cmd_lab(cfg, db, notifier, engine):
         try:
             ref = index_reference(yf_bars(ticker, "5y"))
             print(f"  {label} train {ref['train']:+.0f}%   test {ref['test']:+.0f}%")
-        except Exception:
+        except Exception:  # noqa: BLE001
             print(f"  {label} (data unavailable)")
     win = [r for r in rows if r["beats"]]
     print(f"\n{len(rows)} rules tested on {rows[0]['stocks']} stocks. Hold = equal-weight buy&hold of the same stocks.")

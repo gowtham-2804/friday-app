@@ -34,7 +34,7 @@ class DataAgent:
             if price <= 0:
                 return None
             return price
-        except Exception:
+        except Exception:  # noqa: BLE001
             return None
 
     def _download_prices(self, tickers: list[str]) -> dict[str, float]:
@@ -50,7 +50,7 @@ class DataAgent:
         try:
             data = yf.download(tickers, period="5d", group_by="ticker",
                                threads=True, progress=False)
-        except Exception:
+        except Exception:  # noqa: BLE001
             return {}
         if data is None or len(data) == 0:
             return {}
@@ -67,7 +67,7 @@ class DataAgent:
                     price = float(vals.iloc[-1])
                     if price > 0:
                         out[t] = price
-            except Exception:
+            except Exception:  # noqa: BLE001
                 continue
         return out
 

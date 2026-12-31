@@ -71,7 +71,7 @@ class SignalAgent:
         for sym in WATCHLIST.get(market, []):
             try:
                 decisions.append(self._decide(market, sym))
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 decisions.append({"symbol": sym, "action": "hold", "executed": False,
                                   "reason": f"error: {type(e).__name__}"})
         return decisions
