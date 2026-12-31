@@ -10,12 +10,12 @@ import queue
 
 try:
     import numpy as np
-except Exception:  # numpy is needed for audio maths; keep imports safe
+except Exception:  # noqa: BLE001 # numpy is needed for audio maths; keep imports safe
     np = None
 
 try:
     import sounddevice as sd
-except Exception:  # sounddevice needs an audio device; keep imports safe
+except Exception:  # noqa: BLE001 # sounddevice needs an audio device; keep imports safe
     sd = None
 
 _AUDIO_OK = np is not None and sd is not None
@@ -62,7 +62,7 @@ class VoiceManager:
                                           callback=self._on_audio)
             self._stream.start()
             return True
-        except Exception:
+        except Exception:  # noqa: BLE001
             self._stream = None
             return False
 
@@ -71,7 +71,7 @@ class VoiceManager:
             try:
                 self._stream.stop()
                 self._stream.close()
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
         self._stream = None
 
@@ -113,7 +113,7 @@ class VoiceManager:
             rec = sd.rec(int(_SAMPLE_RATE * timeout), samplerate=_SAMPLE_RATE,
                          channels=1, dtype="float32", device=self.device)
             sd.wait()
-        except Exception:
+        except Exception:  # noqa: BLE001
             return ""
         return self.match_phrase(rec[:, 0])
 
@@ -145,13 +145,13 @@ class VoiceManager:
         if self.recognizer is not None:
             try:
                 return (self.recognizer(samples, _SAMPLE_RATE) or "").strip().lower()
-            except Exception:
+            except Exception:  # noqa: BLE001
                 return ""
         if np is None:
             return ""
         try:
             import speech_recognition as sr
-        except Exception:
+        except Exception:  # noqa: BLE001
             return ""
         try:
             pcm = np.clip(np.asarray(samples, dtype=np.float32) * 32767,
@@ -161,9 +161,9 @@ class VoiceManager:
             for method in ("recognize_sphinx", "recognize_google"):
                 try:
                     return getattr(engine, method)(audio).strip().lower()
-                except Exception:
+                except Exception:  # noqa: BLE001
                     continue
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
         return ""
 
@@ -178,7 +178,7 @@ def calibrate() -> None:
         rec = sd.rec(int(_SAMPLE_RATE * 10), samplerate=_SAMPLE_RATE, channels=1,
                      dtype="float32")
         sd.wait()
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         print("Calibration failed:", e)
         return
     rms = float(np.sqrt(np.mean(rec[:, 0] ** 2)))
@@ -200,7 +200,7 @@ def selftest() -> bool:
         sd.play(tone.astype(np.float32), _SAMPLE_RATE)
         sd.wait()
         print("   Speaker OK.")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         print("   Speaker FAILED:", e)
         return False
     print("2) Microphone: speak for 2 seconds...")
@@ -214,7 +214,7 @@ def selftest() -> bool:
         else:
             print("   Microphone too quiet — check the input device (CLAP_DEVICE in .env).")
             return False
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         print("   Microphone FAILED:", e)
         return False
     print("Voice wake-up is ready. Clap once to wake FRIDAY, then type your "

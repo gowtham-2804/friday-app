@@ -175,7 +175,7 @@ class Scheduler:
             return
         try:
             job.record(meta)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             # Never swallow silently: a job that cannot record is a problem
             # worth seeing in the console.
             print(f"[scheduler] job {job.name} could not record run metadata: "
@@ -203,7 +203,7 @@ class Scheduler:
             if detail is not None:
                 meta["detail"] = str(detail)
             meta["ok"] = True
-        except Exception as e:  # a crashed agent raises a critical alert, not a crash
+        except Exception as e:  # noqa: BLE001 # a crashed agent raises a critical alert, not a crash
             failed = True
             meta["ok"] = False
             meta["last_error"] = f"{type(e).__name__}: {str(e)[:200]}"

@@ -64,7 +64,7 @@ class Engine:
             return 0.0
         try:
             unrealized = broker.day_pnl()
-        except Exception:
+        except Exception:  # noqa: BLE001
             unrealized = 0.0
         return self._realized_today(market) + unrealized
 
@@ -157,11 +157,11 @@ class Engine:
 
         try:
             oid = broker.buy(intent.symbol, intent.qty, intent.price)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             return self._reject(intent, f"broker buy failed: {type(e).__name__}: {e}")
         try:
             broker.set_stop(intent.symbol, intent.stop_loss)
-        except Exception as e:  # filled but unprotected: keep the fill, shout loudly
+        except Exception as e:  # noqa: BLE001 # filled but unprotected: keep the fill, shout loudly
             self.db.log("warn", f"stop-loss for {intent.symbol} could not be set after buy: {e}")
         oid_local = self.db.record_order(intent.market.value, intent.symbol, intent.side.value,
                                          intent.qty, intent.price, intent.stop_loss,
@@ -185,7 +185,7 @@ class Engine:
 
         try:
             oid = broker.sell(intent.symbol, intent.qty, intent.price)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             return self._reject(intent, f"broker sell failed: {type(e).__name__}: {e}")
         pnl = intent.qty * (intent.price - pos.avg_price)
         self.db.record_trade(intent.market.value, intent.symbol, intent.qty,
@@ -218,7 +218,7 @@ class Engine:
                 qty, avg = pos.qty, pos.avg_price  # snapshot before the sell mutates anything
                 try:
                     broker.sell(sym, qty, price)
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     self.db.log("warn", f"stop-loss sell failed for {sym}: {e}")
                     continue
                 pnl = qty * (price - avg)
@@ -252,7 +252,7 @@ class Engine:
                            f"(clear positions manually in the broker dashboard)")
         try:
             n = clear()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             return False, f"reset failed for {market.value}: {type(e).__name__}: {e}"
         self.notifier.send("warn", f"FRIDAY paper positions cleared for {market.value} "
                                    f"({n} position(s) closed out). Trade history kept.")

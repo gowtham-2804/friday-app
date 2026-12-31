@@ -251,7 +251,7 @@ def test_db_cross_thread_writes(db):
     def writer():
         try:
             db.set_state_json("thread-key", {"from": "thread"})
-        except Exception as e:  # would fail with check_same_thread=True
+        except Exception as e:  # noqa: BLE001 # would fail with check_same_thread=True
             errors.append(e)
 
     t = threading.Thread(target=writer)

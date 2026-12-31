@@ -122,7 +122,7 @@ def run_checks(cfg: Config, db: DB, engine=None, *, check_yahoo: bool = True,
         trades = db.all_trades()
         orders = db.recent("orders", 1)
         add("database readable", True, f"{len(trades)} trades, {len(orders)} recent order rows")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         add("database readable", False, str(e))
     # Network: can this machine reach Yahoo at all? Timeout-guarded so a
     # dead connection delays doctor by seconds, never hangs it.

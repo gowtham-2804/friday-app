@@ -13,6 +13,7 @@ plus shared agents (heartbeat, core-alive, risk-monitor, weekly-digest)
 
 from __future__ import annotations
 
+import sys
 import threading
 from datetime import UTC, date, datetime, timedelta
 
@@ -100,7 +101,7 @@ def _news_job(cfg, db, notifier, market: Market):
         for sym in all_watch(cfg.watch_extra)[market]:
             try:
                 headlines = yf_news(yf_symbol(market, sym), count=5, region=_REGION.get(market.value, "US"))
-            except Exception:
+            except Exception:  # noqa: BLE001
                 headlines = []
             top = [{"title": h["title"], "publisher": h["publisher"]} for h in headlines[:3]]
             if top:
@@ -446,7 +447,7 @@ def _risk_monitor_job(cfg, db, notifier, engine):
             if broker is not None and hasattr(broker, "mark_day"):
                 try:
                     broker.mark_day()
-                except Exception:
+                except Exception:  # noqa: BLE001, S110
                     pass
         if engine.kill_switch:
             return "kill switch ON"
@@ -528,17 +529,17 @@ class Core:
         self._stopped = True
         try:
             self.scheduler.stop()
-        except Exception:
-            pass
+        except Exception as e:  # noqa: BLE001 -- shutdown must continue best-effort
+            print(f"[friday] scheduler stop failed: {type(e).__name__}: {e}", file=sys.stderr)
         # downtime log: how long was the core up before this stop?
         try:
             self._record_downtime()
-        except Exception:
-            pass
+        except Exception as e:  # noqa: BLE001 -- shutdown must continue best-effort
+            print(f"[friday] downtime log failed: {type(e).__name__}: {e}", file=sys.stderr)
         try:
             self.lock.release()
-        except Exception:
-            pass
+        except Exception as e:  # noqa: BLE001 -- shutdown must continue best-effort
+            print(f"[friday] lock release failed: {type(e).__name__}: {e}", file=sys.stderr)
 
     def _record_downtime(self) -> None:
         started = self.db.get_state("core_started")

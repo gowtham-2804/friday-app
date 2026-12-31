@@ -46,7 +46,7 @@ class Assistant:
             self.mark_briefed()
             try:
                 return self.briefing_fn()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 return f"Briefing failed: {e}"
 
         if "agent" in low:  # "agents", "analysis agent", ...
@@ -85,5 +85,5 @@ class Assistant:
     def _safe_snapshot(self) -> dict | None:
         try:
             return self.snapshot_fn()
-        except Exception:
+        except Exception:  # noqa: BLE001
             return None

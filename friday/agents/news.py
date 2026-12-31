@@ -27,7 +27,7 @@ def _get_news(symbol: str, count: int, region: str):
         try:
             yf.config.locale.region = region
             yf.config.locale.lang = _LANG.get(region, "en-US")
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
         return yf.Ticker(symbol).get_news(count=count)
 
@@ -47,7 +47,7 @@ def yf_news(symbol: str, count: int = 8, region: str = "US") -> list[dict]:
             if not title:
                 continue
             out.append({"title": title, "publisher": pub, "age_min": age})
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
     if out:
         return out[:count]
@@ -115,7 +115,7 @@ def _rss_fallback(symbol: str, count: int, region: str = "US") -> list[dict]:
             if len(out) >= count:
                 break
         return out
-    except Exception:
+    except Exception:  # noqa: BLE001
         return []
 
 

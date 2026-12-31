@@ -46,7 +46,7 @@ class PaperBroker(Broker):
         if ZoneInfo is not None:
             try:
                 return datetime.now(ZoneInfo(self.tz)).date()
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
         return today_utc()
 

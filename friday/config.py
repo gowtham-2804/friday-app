@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 try:
     from dotenv import load_dotenv
-except Exception:  # dotenv is optional: fall back to plain environment variables
+except ImportError:  # dotenv is optional: fall back to plain environment variables
     def load_dotenv(*_a, **_k):
         return False
 

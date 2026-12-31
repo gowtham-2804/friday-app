@@ -19,7 +19,7 @@ try:
     from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 
     _analyzer = SentimentIntensityAnalyzer()
-except Exception:  # pragma: no cover - vader is in requirements
+except Exception:  # noqa: BLE001 # pragma: no cover - vader is in requirements
     _analyzer = None
 
 _BULLISH = 0.30
@@ -66,7 +66,7 @@ class ResearchAgent:
             else:
                 try:
                     headlines = yf_news(_ticker(market, sym), count=8, region=_REGION.get(market.value, "US"))
-                except Exception:
+                except Exception:  # noqa: BLE001
                     headlines = []
                 max_age = self.cfg.research_max_age_min
                 fresh = [h for h in headlines

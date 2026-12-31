@@ -242,12 +242,12 @@ def sentiment_experiment(db) -> dict:
         rep = analyse(observations(db.sentiment_rows(), db.first_price_rows()))
         bull = sum(rep["bullish"])
         bear = sum(rep["bearish"])
-    except Exception:
+    except Exception:  # noqa: BLE001
         bull = bear = 0
     closed = 0
     try:
         closed = len(db.all_trades())
-    except Exception:
+    except Exception:  # noqa: BLE001
         closed = 0
     target = 30
     status = ("enough evidence — run: python main.py sentiment-check"
@@ -265,7 +265,7 @@ def _count(db, table: str) -> int:
     try:
         rows = db._query(f"SELECT COUNT(*) AS n FROM {table}")
         return int(rows[0]["n"]) if rows else 0
-    except Exception:
+    except Exception:  # noqa: BLE001
         return 0
 
 
@@ -287,13 +287,13 @@ def build_ui(cfg, db, engine, base: dict, experiment: dict | None = None) -> dic
     try:
         port = portfolio_snapshot(cfg, db, engine)
         port_markets = port.get("markets") or {}
-    except Exception:
+    except Exception:  # noqa: BLE001
         port_markets = {}
 
     today = datetime.now(UTC).date().isoformat()
     try:
         todays_trades = db.trades_on(today)
-    except Exception:
+    except Exception:  # noqa: BLE001
         todays_trades = []
 
     markets = []
@@ -307,7 +307,7 @@ def build_ui(cfg, db, engine, base: dict, experiment: dict | None = None) -> dic
         closed_net = sum(float(t[7]) for t in closed)
         try:
             open_now = is_open(m)
-        except Exception:
+        except Exception:  # noqa: BLE001
             open_now = code == "CRYPTO"
         if code == "CRYPTO":
             open_text = "market OPEN · 24/7"
@@ -317,7 +317,7 @@ def build_ui(cfg, db, engine, base: dict, experiment: dict | None = None) -> dic
             nxt = None
             try:
                 nxt = next_open(m)
-            except Exception:
+            except Exception:  # noqa: BLE001
                 nxt = None
             open_text = (f"market CLOSED · next {nxt.astimezone().strftime('%a %d %b %H:%M')}"
                          if nxt else "market CLOSED")
@@ -349,7 +349,7 @@ def build_ui(cfg, db, engine, base: dict, experiment: dict | None = None) -> dic
             "benchmark_fmt": fmt_pct(p["benchmark_pct"], digits=2),
             "n_symbols": p["n_symbols"],
         } for p in performance_vs_hold(cfg, db, engine, days=30)]
-    except Exception:
+    except Exception:  # noqa: BLE001
         scoreboard = []
 
     try:
@@ -375,7 +375,7 @@ def build_ui(cfg, db, engine, base: dict, experiment: dict | None = None) -> dic
                 "pnl_fmt": fmt_money(code, (jr.get("per_market") or {}).get(code, {}).get("pnl", 0.0)),
             } for code in MARKET_ORDER],
         }
-    except Exception:
+    except Exception:  # noqa: BLE001
         journal = {"trades": 0, "wins": 0, "losses": 0, "win_rate": 0.0,
                    "win_rate_fmt": "-", "profit_factor": None, "profit_factor_fmt": "-",
                    "per_market": []}

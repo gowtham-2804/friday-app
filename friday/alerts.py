@@ -28,7 +28,7 @@ class DesktopChannel:
     def _popup_quiet(self, text: str) -> None:
         try:
             self._popup(text)
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
 
     def _popup(self, text: str) -> None:
