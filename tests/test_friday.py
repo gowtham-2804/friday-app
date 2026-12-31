@@ -2532,3 +2532,228 @@ def test_snapshot_includes_recorded_today_pnl(cfg, db, engine):
     snap = src.snapshot()
     assert snap["pnl_today"]["CRYPTO"]["total"] == 3.0
     assert "IN" not in snap["pnl_today"]
+
+# ------------------------------------------------- completion 4: report, config loading, digest, news, chat
+
+_ENV_KEYS = [
+    "PAPER_TRADING", "DB_PATH", "USDINR", "GBPINR", "GLOBAL_DAILY_LOSS_INR",
+    "STOP_LOSS_MAX_PCT", "IN_MAX_POSITION_VALUE", "IN_MAX_OPEN_TRADES",
+    "IN_MAX_DAILY_LOSS", "US_MAX_POSITION_VALUE", "US_MAX_OPEN_TRADES",
+    "US_MAX_DAILY_LOSS", "CRYPTO_MAX_POSITION_VALUE", "CRYPTO_MAX_OPEN_TRADES",
+    "CRYPTO_MAX_DAILY_LOSS", "UK_MAX_POSITION_VALUE", "UK_MAX_OPEN_TRADES",
+    "UK_MAX_DAILY_LOSS", "RESEARCH_MAX_AGE_MIN", "SIGNAL_STOP_PCT",
+    "SIGNAL_BUY_SENTIMENT", "SIGNAL_SMA_DAYS", "SIGNAL_MIN_HEADLINES",
+    "ANALYST_WEIGHT", "ANALYST_MIN_OPINIONS", "FUNDAMENTALS_GATE",
+    "FUND_MAX_PE", "FUND_MIN_ROE", "FUND_MAX_DEBT_EQUITY", "COST_IN_PCT",
+    "COST_US_PCT", "COST_CRYPTO_PCT", "COST_UK_PCT", "DESKTOP_ALERT_LEVEL",
+    "WATCH_EXTRA",
+]
+
+
+def test_load_config_defaults_and_coercions(tmp_path, monkeypatch):
+    """load_config: clean env gives dataclass defaults; bad values fall back, good ones coerce."""
+    from friday.config import load_config
+
+    for k in _ENV_KEYS:
+        monkeypatch.delenv(k, raising=False)
+    missing = str(tmp_path / "missing.env")
+    cfg = load_config(missing)
+    assert cfg.paper_trading is True and cfg.usdinr == 88.0 and cfg.signal_sma_days == 100
+    assert cfg.watch_extra is False and cfg.fundamentals_gate is True
+    assert cfg.in_max_open_trades == 5 and cfg.desktop_alert_level == "critical"
+    monkeypatch.setenv("PAPER_TRADING", "")  # present-but-empty still means default
+    assert load_config(missing).paper_trading is True
+    monkeypatch.setenv("PAPER_TRADING", "false")
+    monkeypatch.setenv("USDINR", "91.5")
+    monkeypatch.setenv("IN_MAX_OPEN_TRADES", "7.9")
+    monkeypatch.setenv("SIGNAL_SMA_DAYS", "not-a-number")
+    monkeypatch.setenv("WATCH_EXTRA", "yes")
+    monkeypatch.setenv("FUNDAMENTALS_GATE", "off")
+    monkeypatch.setenv("DB_PATH", "custom.db")
+    cfg = load_config(missing)
+    assert cfg.paper_trading is False and cfg.usdinr == 91.5
+    assert cfg.in_max_open_trades == 7 and cfg.signal_sma_days == 100
+    assert cfg.watch_extra is True and cfg.fundamentals_gate is False
+    assert cfg.db_path == "custom.db"
+
+
+def test_load_config_reads_dotenv_file(tmp_path, monkeypatch):
+    """load_config actually loads the .env file at the given path."""
+    from friday.config import load_config
+
+    for k in ("USDINR", "PAPER_TRADING"):
+        monkeypatch.delenv(k, raising=False)
+    env_file = tmp_path / "test.env"
+    env_file.write_text("USDINR=95.25\nPAPER_TRADING=false\n", encoding="utf-8")
+    cfg = load_config(str(env_file))
+    assert cfg.usdinr == 95.25 and cfg.paper_trading is False
+
+
+def test_report_build_report_and_summary():
+    """report.build_report: summary counts, per-market cost lines, empty-trades path."""
+    from friday.report import build_report, short_summary
+
+    assert short_summary([]) == "No closed trades yet."
+    trades = [
+        (1, "2026-01-01T10:00:00+00:00", "IN", "RELIANCE", 5, 100.0, 110.0, 50.0, "stop hit long"),
+        (2, "2026-01-02T11:00:00+00:00", "IN", "TCS", 2, 200.0, 190.0, -20.0, "target hit"),
+        (3, "2026-01-03T12:00:00+00:00", "US", "AAPL", 1, 150.0, 160.0, 10.0, "manual exit"),
+    ]
+    summary = short_summary(trades)
+    assert summary.startswith("3 trades, 2 winners (67%)") and "net +40.00" in summary
+    out = build_report(trades, lambda m: 0.0025 if m == "IN" else 0.001, "PORTFOLIO-HERE")
+    assert "FRIDAY paper-trading report" in out
+    assert "IN (round-trip cost 0.25%)" in out and "US (round-trip cost 0.10%)" in out
+    assert "RELIANCE" in out and "manual exit" in out and "PORTFOLIO-HERE" in out
+    assert "Nothing here is investment advice" in out
+    assert "No closed trades yet." in build_report([], lambda m: 0.0, "P")
+
+
+def test_report_command_prints_report(cfg, db, engine, capsys):
+    """`main.py report` prints the empty report, then the seeded trade's report."""
+    import main
+
+    main.cmd_report(cfg, db, None, engine)
+    assert "No closed trades yet." in capsys.readouterr().out
+    db.record_trade("IN", "RELIANCE", 1, 100.0, 110.0, 10.0, "seed")
+    main.cmd_report(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "FRIDAY paper-trading report" in out and "RELIANCE" in out
+
+
+def test_digest_open_positions_section(cfg, db, engine):
+    """build_digest positions: priced gains per currency (₹/$/£) and the no-price branch."""
+    from friday.digest import build_digest
+    from friday.models import Market
+
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))  # IN RELIANCE, no price yet
+    assert "(no price yet)" in build_digest(db, cfg, engine)
+    db.record_prices("IN", {"RELIANCE": 105.0})
+    engine.submit(intent(market=Market.US, sym="AAPL", qty=5, price=100.0, stop=95.0))
+    db.record_prices("US", {"AAPL": 105.0})
+    engine.submit(intent(market=Market.UK, sym="VOD", qty=5, price=10.0, stop=9.6))
+    db.record_prices("UK", {"VOD": 11.0})
+    engine.submit(intent(market=Market.CRYPTO, sym="BTC", qty=1, price=100.0, stop=96.0))
+    text = build_digest(db, cfg, engine)
+    assert "₹+25.00" in text
+    assert "$+25.00" in text
+    assert "£+5.00" in text
+    assert "CRYPTO BTC" in text and "(no price yet)" in text
+
+
+def test_scheduler_wait_seconds_clamps():
+    """_wait_seconds: 20s idle ceiling, exact waits, 0.05 floor, run-at-open priority."""
+    from friday.scheduler import Job, Scheduler
+
+    sch = Scheduler()
+    assert sch._wait_seconds(now=1000.0) == 20.0
+    sch.add(Job("j", lambda: "ran", 100.0, last_run=1000.0))
+    assert sch._wait_seconds(now=1000.0) == 20.0
+    assert sch._wait_seconds(now=1095.0) == 5.0
+    assert sch._wait_seconds(now=2000.0) == 0.05
+    sch.add(Job("o", lambda: "ran", 60.0, run_at_open=True))
+    assert sch._wait_seconds(now=2000.0) == 0.05
+
+
+def test_rss_fallback_parses_feed(monkeypatch):
+    """_rss_fallback: titles/publishers parsed, empty titles skipped, count capped."""
+    from friday.agents.news import _rss_fallback
+
+    xml = (b"<rss><channel>"
+           b"<item><title>  Markets rally  </title><source>Yahoo Finance</source></item>"
+           b"<item><title></title><source>SkipMe</source></item>"
+           b"<item><title>Second story</title></item>"
+           b"</channel></rss>")
+
+    class FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return xml
+
+    seen = {}
+
+    def fake_urlopen(url, timeout=None):
+        seen["url"] = url
+        return FakeResp()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    out = _rss_fallback("AAPL", 3)
+    assert "AAPL" in seen["url"]
+    assert out == [
+        {"title": "Markets rally", "publisher": "Yahoo Finance", "age_min": None},
+        {"title": "Second story", "publisher": "yahoo", "age_min": None},
+    ]
+
+
+def test_rss_fallback_failure_returns_empty(monkeypatch):
+    """_rss_fallback: a network failure degrades to no headlines, never an exception."""
+    from friday.agents.news import _rss_fallback
+
+    def boom(url, timeout=None):
+        raise OSError("network down")
+
+    monkeypatch.setattr("urllib.request.urlopen", boom)
+    assert _rss_fallback("AAPL", 3) == []
+
+
+def test_get_headlines_maps_symbol_and_region(monkeypatch):
+    """get_headlines maps (market, symbol) to the Yahoo symbol/region yf_news expects."""
+    from friday.agents import news as news_mod
+    from friday.models import Market
+    from friday.watchlist import yf_symbol
+
+    calls = []
+
+    def stub(symbol, n, region):
+        calls.append((symbol, n, region))
+        return [{"title": "stubbed"}]
+
+    monkeypatch.setattr(news_mod, "yf_news", stub)
+    assert news_mod.get_headlines(Market.IN, "RELIANCE", 5) == [{"title": "stubbed"}]
+    assert calls == [(yf_symbol(Market.IN, "RELIANCE"), 5, news_mod._REGION["IN"])]
+
+
+def test_chat_command_profit_alerts_stoploss_status(cfg, db, engine):
+    """Chat commands: profit lines, alerts empty/seeded, stop-loss empty/seeded, status."""
+    from friday.api import LocalSource
+
+    src = LocalSource(cfg, db, engine, live=True)
+    assert "today's P&L:" in src.command("profit")
+    assert "No recent warnings" in src.command("alerts")
+    assert "No open stops." in src.command("stop loss")
+    assert "FRIDAY running" in src.command("status")
+    engine.submit(intent(qty=5, price=100.0, stop=95.0))
+    assert "IN RELIANCE: 95.00" in src.command("stop loss")
+    db.log("warn", "careful now")
+    assert "careful now" in src.command("alerts")
+
+
+def test_assistant_agents_reply(cfg, db, engine):
+    """Assistant 'agents': empty-records message, then grouped ok rows from agent state."""
+    from friday.api import LocalSource
+    from friday.assistant import Assistant
+
+    src = LocalSource(cfg, db, engine, live=True)
+    asst = Assistant(src.snapshot, src.command, src.briefing, src.why, lambda: "", lambda: None)
+    assert asst.ask("agents") == "No agent run records yet."
+    db.set_state_json("agent:IN-data",
+                      {"ok": True, "runs": 3, "errors": 0, "last_run": "2026-12-31T10:00:00+00:00"})
+    reply = asst.ask("agents")
+    assert "IN-data" in reply and "3 runs" in reply and "ok" in reply
+
+
+def test_appstate_touch_persists_last_active(tmp_path):
+    """AppState.touch stamps last_active and persists it across reloads."""
+    from friday.appstate import AppState
+
+    path = str(tmp_path / "state.json")
+    st = AppState(path)
+    assert st.last_active == ""
+    st.touch()
+    assert st.last_active
+    assert AppState(path).last_active == st.last_active

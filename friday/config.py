@@ -18,7 +18,11 @@ except ImportError:  # dotenv is optional: fall back to plain environment variab
 
 
 def _b(v, default=False):
-    if v is None:
+    # An unset variable arrives here as "" (load_config's g() default), not
+    # None: empty must mean "use the default", or PAPER_TRADING and
+    # FUNDAMENTALS_GATE would silently parse as False whenever the .env
+    # line is missing instead of their intended True defaults.
+    if v is None or str(v).strip() == "":
         return default
     return str(v).strip().lower() in ("1", "true", "yes", "on")
 

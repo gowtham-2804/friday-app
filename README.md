@@ -27,6 +27,9 @@ stock jobs respect their sessions.
     python main.py reset all     # clear paper positions (keeps trade history)
     python main.py backup        # timestamped SQLite backup into backups/ (safe while running)
     python main.py restore <f>   # restore a backup (safety backup taken first; stop FRIDAY first)
+    python main.py sweep        # trend-rule sweep vs buy&hold over 2y daily prices (train/test split)
+    python main.py clap-calibrate  # measure your clap to tune CLAP_SENSITIVITY / CLAP_MIN_CREST
+    python main.py --version    # print the FRIDAY version and exit
     python main.py run          # start the always-on scheduler
 
 ## Design
@@ -85,14 +88,14 @@ friday/
   power.py              keep-PC-awake (Windows)
   autostart.py          Windows Run-key autostart
   appstate.py           app window state (last active, briefing throttle)
-tests/test_friday.py    149 offline tests (engine, brokers, scheduler, analytics, CLI)
+tests/test_friday.py    180 offline tests (engine, brokers, scheduler, analytics, CLI)
 ```
 
 ## Keyless commands
     python main.py prices | news | research | signals | backtest | holidays
     python main.py config | trades | markets | scoreboard | watchlist | analytics | report
     python main.py orders | sentiment | logs | agents | status | kill | unkill | resume | doctor
-    python main.py reset | export | digest | backup | restore
+    python main.py reset | export | digest | backup | restore | sweep | clap-calibrate
 No API keys needed for anything — prices, news, research scoring and paper trading all run on
 free Yahoo data, the offline scorer and the built-in simulator.
 `holidays` shows each market's next closures (holidays + weekends); `markets` shows live status and
@@ -105,7 +108,7 @@ window; includes win rate, profit factor and per-market breakdown).
 `kill` / `unkill` toggle the kill switch; `resume` clears a risk halt after a daily-loss limit.
 `reset <IN|US|CRYPTO|UK|all>` clears open paper positions (trade history is kept);
 `export [trades|orders|sentiment|positions]` writes a CSV for Excel/pandas;
-`digest --send` shows the weekly report as a desktop pop-up (default: print to console). Stale prices during a session (the `price-check` agent) and repeatedly skipped agent ticks also raise warn alerts. A `daily-backup` agent writes a timestamped backup into `backups/` once a day (14-day pruning), and `python main.py restore <backup-file>` restores one. `python main.py status` shows uptime, last downtime, and today's recorded per-market P&L.
+`digest --send` shows the weekly report as a desktop pop-up (default: print to console). Stale prices during a session (the `price-check` agent) and repeatedly skipped agent ticks also raise warn alerts. A `daily-backup` agent writes a timestamped backup into `backups/` once a day (14-day pruning), and `python main.py restore <backup-file>` restores one. `python main.py status` shows uptime, last downtime, and today's recorded per-market P&L. `sweep` sweeps the trend rule over 2 years of daily prices (a setting only qualifies if it beats buy&hold in both the train and test periods); `clap-calibrate` measures your clap so you can tune CLAP_SENSITIVITY / CLAP_MIN_CREST in .env.
 
 ## Alerts (database + desktop pop-ups, no keys)
 Every alert is recorded in the database (see `python main.py logs`). On this Windows PC,
