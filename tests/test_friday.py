@@ -20,7 +20,7 @@ from friday.brokers.paper import PaperBroker
 from friday.scheduler import is_open
 from friday.sentiment_check import analyse, format_report, observations
 from friday.lab import default_configs, index_reference, lab
-from friday.telegram import portfolio_text
+from friday.digest import portfolio_text
 
 
 class StubNotifier(Notifier):
@@ -1015,7 +1015,7 @@ def test_agents_command_empty(cfg, db, engine, capsys):
 
 def test_portfolio_text_includes_unrealized(cfg, db, engine):
     """portfolio_text shows unrealized P&L against the last price and a total."""
-    from friday.telegram import portfolio_text
+    from friday.digest import portfolio_text
     engine.submit(intent(qty=5, price=100.0, stop=95.0))
     db.record_prices("IN", {"RELIANCE": 110.0})
     text = portfolio_text(engine)
@@ -1026,7 +1026,7 @@ def test_portfolio_text_includes_unrealized(cfg, db, engine):
 
 def test_portfolio_text_no_prices(cfg, db, engine):
     """portfolio_text omits unrealized P&L when no price is stored."""
-    from friday.telegram import portfolio_text
+    from friday.digest import portfolio_text
     engine.submit(intent(qty=5, price=100.0, stop=95.0))
     text = portfolio_text(engine)
     assert "RELIANCE" in text
@@ -1139,14 +1139,8 @@ def test_is_alive_heartbeat(db):
     """A fresh heartbeat stamp makes is_alive() True (the watcher-mode fix relies on this)."""
     from friday.heartbeat import is_alive, ping
     assert is_alive(db) is False          # no heartbeat yet
-    ping(cfg_for_ping(db), db)            # stamp the heartbeat
+    ping(db)                              # stamp the heartbeat
     assert is_alive(db) is True           # fresh -> alive
-
-
-def cfg_for_ping(db):
-    """A minimal Config for the heartbeat ping (no healthcheck URL)."""
-    from friday.config import Config
-    return Config(paper_trading=True, healthcheck_url="")
 
 
 def test_app_live_flag_uses_heartbeat(cfg, db, engine):
@@ -1154,7 +1148,7 @@ def test_app_live_flag_uses_heartbeat(cfg, db, engine):
     even if this window did not start the core (watcher mode)."""
     from friday.api import LocalSource
     from friday.heartbeat import ping
-    ping(cfg, db)                          # simulate a running core's heartbeat
+    ping(db)                               # simulate a running core's heartbeat
     # watcher mode: core is None, but heartbeat is fresh -> live must be True
     live = (None is not None) or __import__("friday.heartbeat", fromlist=["is_alive"]).is_alive(db)
     assert live is True
@@ -1335,51 +1329,29 @@ def test_db_preserves_fractional_qty(db):
     assert float(db.all_trades()[0][4]) == 0.5
 
 
-def test_telegram_bot_only_obeys_configured_chat(cfg, db, engine):
-    """Commands from any other chat are ignored; the configured chat works."""
-    from friday.telegram import CommandBot
-    cfg.telegram_token = "tok"
-    cfg.telegram_chat_id = "123"
-    bot = CommandBot(cfg, db, StubNotifier(db), engine)
-    sent = []
+def test_notifier_broken_channel_never_crashes(db):
+    """A failing delivery channel is logged, never raised; info stays quiet
+    unless marked important; later channels still receive the alert."""
+    from friday.notify import Notifier
 
-    def upd(chat, text, uid):
-        return {"update_id": uid, "message": {"text": text, "chat": {"id": chat}}}
+    class Boom:
+        def __call__(self, level, msg):
+            raise OSError("channel down")
 
-    bot.tg.updates = lambda timeout=0: [upd(999, "/kill", 1), upd(123, "/kill", 2)]
-    bot.tg.send = lambda text: sent.append(text)
-    assert bot.poll_once() == 1
-    assert engine.kill_switch is True
-    assert len(sent) == 1
-    engine.set_kill(False)
-    bot.tg.updates = lambda timeout=0: [upd(999, "/unkill", 3)]
-    assert bot.poll_once() == 0
-    assert engine.kill_switch is False
+    seen = []
 
+    def ok(level, msg):
+        seen.append((level, msg))
 
-def test_alert_channels_foreground_surface_failures(monkeypatch):
-    """Foreground alert sends raise on failure (alert-test); background stay quiet."""
-    import smtplib
-
-    from friday.alerts import EmailChannel
-    from friday.telegram import TelegramChannel
-
-    def boom(*a, **k):
-        raise OSError("smtp down")
-
-    monkeypatch.setattr(smtplib, "SMTP_SSL", boom)
-    with pytest.raises(OSError):
-        EmailChannel("u@example.com", "pw", background=False)("critical", "test")
-    EmailChannel("u@example.com", "pw", background=True)("critical", "test")  # must not raise
-
-    class FakeTG:
-        def send(self, text):
-            raise RuntimeError("tg down")
-
-    with pytest.raises(RuntimeError):
-        TelegramChannel(FakeTG(), background=False)("critical", "test")
-    TelegramChannel(FakeTG(), background=True)("critical", "test")  # must not raise
-
+    n = Notifier(db, [Boom(), ok])
+    n.send("critical", "test")           # must not raise despite Boom
+    assert seen == [("critical", "test")]
+    n.send("info", "routine")            # info suppressed unless important
+    assert len(seen) == 1
+    n.send("info", "fill", important=True)
+    assert seen[-1] == ("info", "fill")
+    rows = db._query("SELECT msg FROM events WHERE level='warn'")
+    assert any("Boom" in r["msg"] and "channel down" in r["msg"] for r in rows)
 
 
 
@@ -1488,7 +1460,7 @@ def test_agents_rows_grouped_by_market():
     """Agents are arranged India -> US -> UK -> Crypto -> shared, with labels."""
     from friday.viewmodel import agent_market, agents_rows
     agents = {
-        "telegram": {"ok": True, "runs": 9},
+        "weekly-digest": {"ok": True, "runs": 9},
         "CRYPTO-data": {"ok": True, "runs": 3},
         "US-signals": {"ok": True, "runs": 2},
         "in-data": {"ok": True, "runs": 5},  # legacy lowercase prefix still groups to IN
@@ -1499,7 +1471,7 @@ def test_agents_rows_grouped_by_market():
     rows = agents_rows(agents)
     assert [r["name"] for r in rows] == [
         "in-data", "IN-news", "US-signals", "UK-research", "CRYPTO-data",
-        "heartbeat", "telegram"]
+        "heartbeat", "weekly-digest"]
     assert [r["market"] for r in rows] == ["IN", "IN", "US", "UK", "CRYPTO", "SHARED", "SHARED"]
     assert rows[0]["group"] == "India (IN)"
     assert rows[-1]["group"] == "Shared / core"

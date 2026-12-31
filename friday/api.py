@@ -30,7 +30,7 @@ class LocalSource:
         self._exp_cache: tuple[float, dict] | None = None  # sentiment experiment, 60s TTL
 
     def snapshot(self) -> dict:
-        from .telegram import portfolio_text
+        from .digest import portfolio_text
 
         positions = {}
         last_prices: dict[str, float] = {}
@@ -204,7 +204,7 @@ class RemoteSource:
 
 
 def build_briefing(db: DB, engine) -> str:
-    from .telegram import portfolio_text
+    from .digest import portfolio_text
 
     kill = "ON" if engine.kill_switch else "off"
     halt = "YES" if engine.halted else "no"

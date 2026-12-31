@@ -76,14 +76,13 @@ friday/
   viewmodel.py          shared pre-formatted UI rows for the app window and browser
   assistant.py          typed/voice command interpreter
   voice.py              clap wake-up + phrase listening (STT not bundled)
-  telegram.py           Telegram bot (alerts + phone control)
-  notify.py / alerts.py alert fan-out + email/desktop channels
-  heartbeat.py          liveness + healthchecks.io ping
+  notify.py / alerts.py alert fan-out (database record + desktop pop-ups)
+  heartbeat.py          liveness stamp in the database
   lock.py               single-instance lock (one FRIDAY at a time)
   power.py              keep-PC-awake (Windows)
   autostart.py          Windows Run-key autostart
   appstate.py           app window state (last active, briefing timestamps)
-tests/test_friday.py    137 offline tests (engine, brokers, scheduler, analytics, CLI)
+tests/test_friday.py    136 offline tests (engine, brokers, scheduler, analytics, CLI)
 ```
 
 ## Keyless commands
@@ -103,21 +102,13 @@ window; includes win rate, profit factor and per-market breakdown).
 `kill` / `unkill` toggle the kill switch; `resume` clears a risk halt after a daily-loss limit.
 `reset <IN|US|CRYPTO|UK|all>` clears open paper positions (trade history is kept);
 `export [trades|orders|sentiment|positions]` writes a CSV for Excel/pandas;
-`digest --send` delivers the weekly report through your alert channels (default: print to console).
+`digest --send` shows the weekly report as a desktop pop-up (default: print to console).
 
-## Phone alerts + control (free, Telegram)
-    1. In Telegram, message @BotFather, send /newbot, copy the token.
-    2. Put it in .env as TELEGRAM_BOT_TOKEN=...   (never share it)
-    3. Open your new bot, press Start, send 'hi'.
-    4. python main.py telegram-setup     (saves TELEGRAM_CHAT_ID for you)
-    Then `python main.py run` and use /status /positions /kill /unkill /resume from your phone.
-
-## Email + desktop alerts (free)
-    1. Turn on 2-Step Verification for your Google account.
-    2. Create an App password at myaccount.google.com/apppasswords.
-    3. In .env set EMAIL_USER=you@gmail.com and EMAIL_APP_PASSWORD=<16 letters>.
-    4. python main.py alert-test       (sends a test email + pop-up)
-    Trades, stop-outs, errors and daily summaries then arrive by email; critical alerts pop up on screen.
+## Alerts (database + desktop pop-ups, no keys)
+Every alert is recorded in the database (see `python main.py logs`). On this Windows PC,
+critical alerts also pop up on screen — set DESKTOP_ALERT_LEVEL=critical|all|off in .env
+to change that. `python main.py alert-test` shows a test pop-up. Trades, stop-outs, errors
+and daily summaries are recorded the same way; nothing leaves this PC.
 
 ## The FRIDAY app and browser dashboard, and voice
     python main.py app                 open the window; FRIDAY's trading core runs inside it

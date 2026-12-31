@@ -169,7 +169,7 @@ def position_rows(positions: dict, last_prices: dict) -> list[dict]:
 
 
 # Agents are arranged by the market they belong to: India, US, UK, Crypto,
-# then the shared/core agents (heartbeat, telegram, ...) that serve all markets.
+# then the shared/core agents (heartbeat, core-alive, ...) that serve all markets.
 AGENT_MARKET_ORDER = ("IN", "US", "UK", "CRYPTO")
 AGENT_GROUP_LABELS = {
     "IN": "India (IN)",

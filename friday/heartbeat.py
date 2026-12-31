@@ -1,23 +1,15 @@
-"""Liveness heartbeat: stamps core_alive and pings healthchecks.io if configured."""
+"""Liveness heartbeat: stamps core_alive in the database state."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 
-import requests
-
-from .config import Config
 from .db import DB, now_iso
 
 
-def ping(cfg: Config, db: DB) -> None:
-    """Mark the core alive. If HEALTHCHECK_URL is set, ping the external monitor."""
+def ping(db: DB) -> None:
+    """Mark the core alive."""
     db.set_state("core_alive", now_iso())
-    if cfg.healthcheck_url:
-        try:
-            requests.get(cfg.healthcheck_url, timeout=10)
-        except Exception as e:
-            db.log("warn", f"healthcheck ping failed: {type(e).__name__}: {e}")
 
 
 def last_beat(db: DB) -> str | None:
