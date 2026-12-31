@@ -244,7 +244,7 @@ class FridayApp:
         self.tab_agents = tk.Frame(self.notebook, bg=BG)
         self.agents_tree = self._tree(self.tab_agents, [
             ("agent", "Agent", 230), ("status", "Status", 90), ("runs", "Runs", 70),
-            ("last", "Last run", 130), ("detail", "Detail", 430)])
+            ("skipped", "Skipped", 70), ("last", "Last run", 130), ("detail", "Detail", 360)])
         self.notebook.add(self.tab_agents, text="Agents")
 
         # ---- Positions and stop-losses ----
@@ -502,10 +502,10 @@ class FridayApp:
             group = a.get("group", "")
             if group and group != last_group:
                 last_group = group
-                tree.insert("", tk.END, values=(group.upper(), "", "", "", ""), tags=("dim",))
+                tree.insert("", tk.END, values=(group.upper(), "", "", "", "", ""), tags=("dim",))
             tree.insert("", tk.END,
                         values=(a.get("name", ""), a.get("status", ""), a.get("runs", "-"),
-                                a.get("last_run", "-"), a.get("detail", "")),
+                                a.get("skipped", 0), a.get("last_run", "-"), a.get("detail", "")),
                         tags=("up",) if a.get("ok") else ("down",))
 
     def _refresh_positions(self, ui: dict) -> None:

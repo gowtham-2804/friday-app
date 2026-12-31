@@ -143,7 +143,7 @@ TEMPLATE = r"""<!doctype html>
 </section>
 
 <section class="pane" id="pane-agents">
-  <table><thead><tr><th>Agent</th><th>Status</th><th>Runs</th><th>Last run</th><th>Detail</th></tr></thead>
+  <table><thead><tr><th>Agent</th><th>Status</th><th>Runs</th><th>Skipped</th><th>Last run</th><th>Detail</th></tr></thead>
   <tbody id="agentsBody"></tbody></table>
 </section>
 
@@ -230,15 +230,16 @@ function render(){
   for (const a of agents) {
     if (a.group && a.group !== lastGroup) {
       lastGroup = a.group;
-      agentsHtml += '<tr><td colspan="5" style="font-weight:700;color:#38bdf0;padding-top:10px">'
+      agentsHtml += '<tr><td colspan="6" style="font-weight:700;color:#38bdf0;padding-top:10px">'
         + esc(a.group) + "</td></tr>";
     }
     agentsHtml += "<tr><td>" + esc(a.name) + '</td><td class="' + (a.ok ? "up" : "down") + '">'
-      + esc(a.status) + "</td><td>" + esc(a.runs) + "</td><td>" + esc(a.last_run)
+      + esc(a.status) + "</td><td>" + esc(a.runs) + "</td><td>" + esc(a.skipped ?? 0)
+      + "</td><td>" + esc(a.last_run)
       + "</td><td>" + esc(a.detail) + "</td></tr>";
   }
   $("agentsBody").innerHTML = agents.length ? agentsHtml
-    : emptyRow(5, "No agent runs recorded yet.");
+    : emptyRow(6, "No agent runs recorded yet.");
 
   // Positions and stop-losses (same columns as the app window)
   const pos = ui.positions || [];
