@@ -3,24 +3,23 @@
 Runs offline (no network): synthetic data only.
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pandas as pd
 import pytest
 
 from friday.agents.signal_agent import backtest, robust, sweep
+from friday.brokers.paper import PaperBroker
 from friday.config import Config
 from friday.db import DB
-from friday.digest import build_digest
+from friday.digest import build_digest, portfolio_text
 from friday.engine import Engine
+from friday.lab import default_configs, index_reference, lab
 from friday.lock import SingleInstance
 from friday.models import Market, OrderIntent, Side
 from friday.notify import Notifier
-from friday.brokers.paper import PaperBroker
 from friday.scheduler import is_open
 from friday.sentiment_check import analyse, format_report, observations
-from friday.lab import default_configs, index_reference, lab
-from friday.digest import portfolio_text
 
 
 class StubNotifier(Notifier):
@@ -269,18 +268,18 @@ def test_crypto_is_always_open():
 
 
 def test_stock_market_hours():
-    sunday = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)  # 2026-12-27 is a Sunday
+    sunday = datetime(2026, 12, 27, 12, 0, tzinfo=UTC)  # 2026-12-27 is a Sunday
     assert is_open(Market.IN, sunday) is False
-    saturday = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
+    saturday = datetime(2026, 12, 26, 12, 0, tzinfo=UTC)
     assert is_open(Market.US, saturday) is False
     # a weekday mid-session: 2026-12-28 is a Monday
-    monday_open = datetime(2026, 12, 28, 4, 0, tzinfo=timezone.utc)   # 09:30 IST
+    monday_open = datetime(2026, 12, 28, 4, 0, tzinfo=UTC)   # 09:30 IST
     assert is_open(Market.IN, monday_open) is True
-    monday_late = datetime(2026, 12, 28, 11, 0, tzinfo=timezone.utc)  # 16:30 IST, closed
+    monday_late = datetime(2026, 12, 28, 11, 0, tzinfo=UTC)  # 16:30 IST, closed
     assert is_open(Market.IN, monday_late) is False
-    monday_et = datetime(2026, 12, 28, 14, 0, tzinfo=timezone.utc)   # 09:00 ET, pre-open
+    monday_et = datetime(2026, 12, 28, 14, 0, tzinfo=UTC)   # 09:00 ET, pre-open
     assert is_open(Market.US, monday_et) is False
-    monday_mid = datetime(2026, 12, 28, 15, 0, tzinfo=timezone.utc)  # 10:00 ET, open
+    monday_mid = datetime(2026, 12, 28, 15, 0, tzinfo=UTC)  # 10:00 ET, open
     assert is_open(Market.US, monday_mid) is True
 
 
@@ -576,14 +575,15 @@ def test_trades_command(cfg, db, engine, capsys):
 
 
 def test_next_open_crypto_and_stock():
-    from datetime import datetime, timezone
+    from datetime import datetime
+
     from friday.scheduler import next_open
     # Crypto is always open -> no next-open time.
     assert next_open(Market.CRYPTO) is None
     # A stock market always has a next open within a week.
     nxt = next_open(Market.US)
     assert nxt is not None
-    assert nxt > datetime.now(timezone.utc)
+    assert nxt > datetime.now(UTC)
 
 
 def test_markets_command(cfg, db, engine, capsys):
@@ -650,7 +650,7 @@ def test_analytics_days_option(cfg, db, engine, capsys):
 # -------------------------------------------------------------------------- roster
 
 from friday.core import build_scheduler  # noqa: E402
-from friday.watchlist import WATCHLIST, WATCH_EXTRA, all_watch, yf_symbol  # noqa: E402
+from friday.watchlist import WATCH_EXTRA, WATCHLIST, all_watch, yf_symbol  # noqa: E402
 
 
 def test_scan_universe_coverage():
@@ -754,9 +754,9 @@ def test_uk_session_hours():
     assert _SESSIONS[Market.UK] == ("08:00", "16:30", "Europe/London")
     # A weekday mid-session London time is open; a weekend is closed.
     import datetime as _dt
-    tue_open = _dt.datetime(2026, 6, 2, 9, 0, tzinfo=_dt.timezone.utc)  # 10:00 London
+    tue_open = _dt.datetime(2026, 6, 2, 9, 0, tzinfo=_dt.UTC)  # 10:00 London
     assert is_open(Market.UK, now=tue_open)
-    sat = _dt.datetime(2026, 6, 6, 9, 0, tzinfo=_dt.timezone.utc)  # Saturday London
+    sat = _dt.datetime(2026, 6, 6, 9, 0, tzinfo=_dt.UTC)  # Saturday London
     assert not is_open(Market.UK, now=sat)
 
 
@@ -817,7 +817,11 @@ def test_analytics_risk_summary(cfg, db, engine):
 from datetime import date as _date  # noqa: E402
 
 from friday.holidays import (  # noqa: E402
-    easter_sunday, holidays_for, is_holiday, is_trading_day, next_closures,
+    easter_sunday,
+    holidays_for,
+    is_holiday,
+    is_trading_day,
+    next_closures,
 )
 
 
@@ -879,12 +883,12 @@ def test_trading_day_logic():
 def test_scheduler_respects_holidays():
     # 2026-07-04 is Independence Day (Saturday, observed Fri 2026-07-03).
     # A weekday holiday should make the market closed during session hours.
-    from datetime import datetime, timezone
+    from datetime import datetime
     # 15:00 UTC = 11:00 EDT, comfortably inside the 09:30-16:00 US session.
-    fri_session = datetime(2026, 7, 3, 15, 0, tzinfo=timezone.utc)
+    fri_session = datetime(2026, 7, 3, 15, 0, tzinfo=UTC)
     assert is_open(Market.US, now=fri_session) is False
     # A normal trading weekday at the same hour is open.
-    mon_session = datetime(2026, 6, 15, 15, 0, tzinfo=timezone.utc)
+    mon_session = datetime(2026, 6, 15, 15, 0, tzinfo=UTC)
     assert is_open(Market.US, now=mon_session) is True
 
 
@@ -1536,10 +1540,10 @@ def test_yf_news_parses_nested_get_news_shape(monkeypatch):
     """yfinance >= 0.2.50 get_news returns {"id", "content": {...}} items.
     Reading only flat keys used to yield zero headlines, starving the
     research -> sentiment -> signals pipeline (no position ever opened)."""
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     import friday.agents.news as news_mod
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
 
     class FakeTicker:
         def __init__(self, sym):
@@ -1647,9 +1651,16 @@ def test_agents_scan_fast_intervals(cfg, db, engine):
     30-60s, news/research/trend/pulse/audit every 5 min, signals every
     10 min (was 300s-86400s, so a fresh install effectively never lined
     up fresh prices + sentiment + signal on the same day)."""
-    from friday.core import (_data_job, _news_job, _news_pulse_job, _price_check_job,
-                             _research_job, _signals_job, _stop_monitor_job,
-                             _trend_scan_job)
+    from friday.core import (
+        _data_job,
+        _news_job,
+        _news_pulse_job,
+        _price_check_job,
+        _research_job,
+        _signals_job,
+        _stop_monitor_job,
+        _trend_scan_job,
+    )
     n = StubNotifier(db)
     assert _data_job(cfg, db, n, engine, Market.IN).interval_s == 60.0
     assert _stop_monitor_job(cfg, db, n, engine, Market.IN).interval_s == 30.0
@@ -1692,10 +1703,10 @@ def test_yf_news_sets_locale_region_per_market(monkeypatch):
 def test_fmt_ts_uses_local_time():
     """Agent/alert timestamps must render in local time, not raw UTC
     (an IST user otherwise sees 13:49 for 19:19 and bogus 'closed')."""
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from friday.viewmodel import fmt_ts
-    dt = datetime(2026, 12, 30, 13, 49, tzinfo=timezone.utc)
+    dt = datetime(2026, 12, 30, 13, 49, tzinfo=UTC)
     expected = dt.astimezone().strftime("%d %b %H:%M")
     assert fmt_ts(dt.isoformat()) == expected
     assert fmt_ts("2026-12-30T13:49:00Z") == expected
@@ -1813,7 +1824,11 @@ def test_buy_limit_is_per_position_not_cumulative(engine):
 
 
 def test_fundamentals_normalize_analyst_and_quality(cfg):
-    from friday.agents.fundamentals import analyst_score, normalize_info, quality_reasons
+    from friday.agents.fundamentals import (
+        analyst_score,
+        normalize_info,
+        quality_reasons,
+    )
     info = normalize_info({"trailingPE": 55.0, "returnOnEquity": -0.02,
                            "debtToEquity": 320.0, "dividendYield": 0.01,
                            "recommendationMean": 1.5, "numberOfAnalystOpinions": 12,
@@ -2058,14 +2073,14 @@ def test_doctor_yahoo_row_reports_reachability(monkeypatch, cfg, db):
 
 def test_doctor_price_freshness_open_market(monkeypatch, cfg, db):
     """Open market: fresh latest price passes; stale or missing prices fail."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     from friday import doctor
     from friday.doctor import run_checks
 
     monkeypatch.setattr(doctor, "is_open", lambda market, now=None: True)
     db.record_prices("IN", {"RELIANCE": 100.0})  # stamped now -> fresh
-    old_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(timespec="seconds")
+    old_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat(timespec="seconds")
     db._exec("INSERT INTO prices(ts, market, symbol, price) VALUES(?,?,?,?)",
              (old_ts, "US", "AAPL", 100.0))
     rows = {name: (ok, detail) for name, ok, detail in run_checks(cfg, db, check_yahoo=False)}
@@ -2080,13 +2095,13 @@ def test_doctor_price_freshness_open_market(monkeypatch, cfg, db):
 
 def test_doctor_price_freshness_closed_market_never_fails(monkeypatch, cfg, db):
     """Closed market: stale or missing prices are expected, never a failure."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     from friday import doctor
     from friday.doctor import run_checks
 
     monkeypatch.setattr(doctor, "is_open", lambda market, now=None: False)
-    old_ts = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(timespec="seconds")
+    old_ts = (datetime.now(UTC) - timedelta(days=2)).isoformat(timespec="seconds")
     db._exec("INSERT INTO prices(ts, market, symbol, price) VALUES(?,?,?,?)",
              (old_ts, "US", "AAPL", 100.0))
     rows = {name: (ok, detail) for name, ok, detail in run_checks(cfg, db, check_yahoo=False)}

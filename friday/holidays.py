@@ -15,7 +15,6 @@ from datetime import date, timedelta
 
 from .models import Market
 
-
 # --------------------------------------------------------------------- helpers
 
 def easter_sunday(year: int) -> date:

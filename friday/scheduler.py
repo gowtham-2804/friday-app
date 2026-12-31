@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 try:
     from zoneinfo import ZoneInfo
@@ -48,7 +48,7 @@ def _in_session(market: Market, now_utc: datetime) -> bool:
 
 
 def is_open(market: Market, now: datetime | None = None) -> bool:
-    return _in_session(market, now or datetime.now(timezone.utc))
+    return _in_session(market, now or datetime.now(UTC))
 
 
 def next_open(market: Market, now: datetime | None = None) -> datetime | None:
@@ -57,7 +57,7 @@ def next_open(market: Market, now: datetime | None = None) -> datetime | None:
     For stock markets this is the start of the next trading session, skipping
     weekends and holidays.
     """
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     if market == Market.CRYPTO:
         return None
     open_t, _close_t, tz_name = _SESSIONS[market]
@@ -70,7 +70,7 @@ def next_open(market: Market, now: datetime | None = None) -> datetime | None:
 
     # Today's session start, if it is still in the future and today is a trading day.
     if is_trading_day(market, local.date()) and open_local > local:
-        return open_local.astimezone(timezone.utc)
+        return open_local.astimezone(UTC)
 
     # Otherwise scan forward day by day for the next trading day.
     from datetime import timedelta
@@ -78,7 +78,7 @@ def next_open(market: Market, now: datetime | None = None) -> datetime | None:
     for _ in range(8):  # within ~a week and a bit
         if is_trading_day(market, d):
             cand = datetime(d.year, d.month, d.day, oh, om, tzinfo=tz)
-            return cand.astimezone(timezone.utc)
+            return cand.astimezone(UTC)
         d += timedelta(days=1)
     return None
 
@@ -155,7 +155,7 @@ class Scheduler:
                 print(f"[scheduler] job {job.name} skipped (#{skipped}): "
                       "previous run still running", file=sys.stderr)
                 self._record(job, {"running": True, "ok": True,
-                                   "last_run": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                   "last_run": datetime.now(UTC).isoformat(timespec="seconds"),
                                    "detail": "skipped: previous run still running",
                                    "seconds": 0.0, "runs": 0, "errors": 0, "skipped": 1,
                                    "last_error": job.last_error})
@@ -193,7 +193,7 @@ class Scheduler:
         start = time.time()
         with self._count_lock:
             job.running = True  # tick() already set this; covers direct calls too
-        meta = {"running": True, "ok": True, "last_run": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        meta = {"running": True, "ok": True, "last_run": datetime.now(UTC).isoformat(timespec="seconds"),
                 "detail": "", "seconds": 0.0, "runs": 0, "errors": 0, "skipped": 0,
                 "last_error": job.last_error}
         self._record(job, meta)  # publish running=True before the work starts

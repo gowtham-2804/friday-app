@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 
 class AppState:
@@ -33,9 +33,9 @@ class AppState:
             pass
 
     def touch(self) -> None:
-        self.last_active = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.last_active = datetime.now(UTC).isoformat(timespec="seconds")
         self._save()
 
     def mark_briefed(self) -> None:
-        self.briefed_until = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.briefed_until = datetime.now(UTC).isoformat(timespec="seconds")
         self._save()

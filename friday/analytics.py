@@ -153,7 +153,7 @@ def risk_summary(cfg: Config, db: DB, engine) -> list[dict]:
     """Per-market risk status: position value vs limit, day loss vs limit, halts."""
     out = []
     for m in Market:
-        max_pos, max_open, max_loss = cfg.limits_for(m.value)
+        max_pos, _max_open, max_loss = cfg.limits_for(m.value)
         broker = engine.brokers.get(m)
         positions = broker.get_positions() if broker else {}
         value = sum(p.cost() for p in positions.values())

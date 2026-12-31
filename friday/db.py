@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from typing import Any, Iterable
 
 SCHEMA = """
@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS state(
 
 
 def now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _qty_value(qty) -> int | float:
@@ -59,7 +59,7 @@ def today_utc() -> date:
     that needs "today" for such a query must use this helper, never the
     local date.today(), or the two disagree around midnight local time.
     """
-    return datetime.now(timezone.utc).date()
+    return datetime.now(UTC).date()
 
 
 class DB:

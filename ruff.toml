@@ -1,9 +1,11 @@
-# Ruff gate for CI (and local `ruff check .` runs): syntax errors (E9) plus
-# pyflakes (F) only. The codebase still carries pre-existing findings under
-# Ruff's broader default ruleset (UP017 timezone.utc style, BLE001 blind
-# excepts, ...); selectively tightening this select is a separate cleanup --
-# widen it as categories get fixed, never weaken it to silence new code.
+# Ruff gate for CI (and local `ruff check .` runs). Started as E9+F
+# (syntax + pyflakes); widened incrementally as categories were fixed:
+# I (import sorting), UP017 (datetime.UTC), RUF059 (unused unpacked vars)
+# were all cleaned up and locked in. The codebase still carries
+# pre-existing findings under Ruff's broader default ruleset (BLE001 blind
+# excepts are largely intentional agent isolation, S110, ...) -- fix a
+# category fully, then add it here; never weaken this to silence new code.
 target-version = "py311"
 
 [lint]
-select = ["E9", "F"]
+select = ["E9", "F", "I", "UP017", "RUF059"]

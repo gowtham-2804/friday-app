@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import UTC
 
 import yfinance as yf
 
@@ -84,12 +85,12 @@ def _age_min(item: dict) -> float | None:
     raw = item.get("pubDate") or item.get("displayTime")
     if raw:
         try:
-            from datetime import datetime, timezone
+            from datetime import datetime
 
             dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return max(0.0, (datetime.now(timezone.utc) - dt).total_seconds() / 60.0)
+                dt = dt.replace(tzinfo=UTC)
+            return max(0.0, (datetime.now(UTC) - dt).total_seconds() / 60.0)
         except (TypeError, ValueError):
             return None
     return None
@@ -97,8 +98,9 @@ def _age_min(item: dict) -> float | None:
 
 def _rss_fallback(symbol: str, count: int, region: str = "US") -> list[dict]:
     try:
-        from defusedxml import ElementTree as ET
         from urllib.request import urlopen
+
+        from defusedxml import ElementTree as ET
 
         url = _RSS_URL.format(sym=symbol, region=region)
         with urlopen(url, timeout=20) as r:
