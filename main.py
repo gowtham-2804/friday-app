@@ -836,7 +836,7 @@ def cmd_status(cfg, db, notifier, engine):
         print(f"{m.value} market open now: {is_open(m)}")
     from datetime import datetime as _dt
 
-    from friday.viewmodel import human_gap
+    from friday.viewmodel import human_gap, today_pnl
 
     started = db.get_state("core_started")
     if started:
@@ -855,6 +855,10 @@ def cmd_status(cfg, db, notifier, engine):
                   f"(stopped {last_stop.get('to', '?')}) · {len(stops)} recorded stop(s)")
     except (ValueError, TypeError):
         pass
+    pnl = today_pnl(db)
+    if pnl:
+        parts = " · ".join(f"{m} {v['total']:+.2f}" for m, v in pnl.items())
+        print(f"today P&L (recorded): {parts}")
     print()
     print(portfolio_text(engine))
     print("\nRecent orders (newest first):")

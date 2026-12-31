@@ -2428,3 +2428,107 @@ def test_restore_command_usage_and_missing_file(cfg, db, capsys):
         assert exc.value.code == 1
     finally:
         main.OPTIONS["restore_src"] = ""
+
+# ------------------------------------------------- completion 3: briefing throttle, day P&L, last beat
+
+def test_assistant_briefing_throttle_window():
+    """'brief me' inside the throttle window rebuffs without briefing or marking;
+    outside it briefs and only marks on success (a failed briefing never marks)."""
+    from datetime import UTC, datetime, timedelta
+
+    from friday.assistant import Assistant
+
+    calls = {"brief": 0, "mark": 0}
+
+    def briefing():
+        calls["brief"] += 1
+        return "THE BRIEFING"
+
+    def mark():
+        calls["mark"] += 1
+
+    future = (datetime.now(UTC) + timedelta(minutes=9)).isoformat(timespec="seconds")
+    asst = Assistant(dict, lambda t: t, briefing, lambda: "", lambda: future, mark)
+    reply = asst.ask("brief me")
+    assert "recently" in reply and calls == {"brief": 0, "mark": 0}
+    ok = Assistant(dict, lambda t: t, briefing, lambda: "", lambda: "", mark)
+    assert ok.ask("briefing") == "THE BRIEFING"
+    assert calls == {"brief": 1, "mark": 1}
+
+    def boom():
+        raise RuntimeError("nope")
+
+    failing = Assistant(dict, lambda t: t, boom, lambda: "", lambda: "", mark)
+    assert failing.ask("brief me") == "Briefing failed: nope"
+    assert calls["mark"] == 1  # failure must not start the throttle
+
+
+def test_appstate_mark_briefed_sets_throttle_expiry(tmp_path):
+    """mark_briefed stores a ~10-minutes-ahead expiry and persists it."""
+    from datetime import UTC, datetime, timedelta
+
+    from friday.appstate import AppState
+
+    path = str(tmp_path / "state.json")
+    st = AppState(path)
+    assert st.briefed_until == ""
+    before = datetime.now(UTC)
+    st.mark_briefed()
+    until = datetime.fromisoformat(st.briefed_until)
+    assert before + timedelta(minutes=9) < until < before + timedelta(minutes=11)
+    assert AppState(path).briefed_until == st.briefed_until
+
+
+def test_last_beat_tracks_ping(db):
+    """heartbeat.last_beat is None before the first ping and the stamp afterwards."""
+    from friday.heartbeat import is_alive, last_beat, ping
+
+    assert last_beat(db) is None
+    ping(db)
+    assert last_beat(db) is not None
+    assert is_alive(db)
+
+
+def test_doctor_shows_last_beat(cfg, db, engine):
+    """Doctor's core-alive row names the last heartbeat, fresh or stale."""
+    from datetime import UTC, datetime, timedelta
+
+    from friday.db import now_iso
+    from friday.doctor import run_checks
+
+    db.set_state("core_alive", now_iso())
+    rows = {n: (ok, d) for n, ok, d in run_checks(cfg, db, engine, check_yahoo=False)}
+    assert "heartbeat recent" in rows["core alive"][1]
+    stale_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat(timespec="seconds")
+    db.set_state("core_alive", stale_ts)
+    rows = {n: (ok, d) for n, ok, d in run_checks(cfg, db, engine, check_yahoo=False)}
+    assert "not running" in rows["core alive"][1] and stale_ts in rows["core alive"][1]
+
+
+def test_status_shows_recorded_today_pnl(cfg, db, engine, capsys):
+    """`status` prints today's recorded per-market P&L when pnl-report has run."""
+    import main
+    from friday.db import today_utc
+
+    main.cmd_status(cfg, db, None, engine)
+    assert "today P&L" not in capsys.readouterr().out
+    today = today_utc().isoformat()
+    db.set_state_json(f"pnl:IN:{today}", {"realized": 10.0, "unrealized": 5.0, "total": 15.0})
+    db.set_state_json(f"pnl:UK:{today}", {"realized": -3.5, "unrealized": 0.0, "total": -3.5})
+    main.cmd_status(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "today P&L (recorded): IN +15.00" in out and "UK -3.50" in out
+
+
+def test_snapshot_includes_recorded_today_pnl(cfg, db, engine):
+    """LocalSource.snapshot carries pnl_today from the pnl:* state keys."""
+    from friday.api import LocalSource
+    from friday.db import today_utc
+
+    src = LocalSource(cfg, db, engine, live=True)
+    assert src.snapshot()["pnl_today"] == {}
+    db.set_state_json(f"pnl:CRYPTO:{today_utc().isoformat()}",
+                      {"realized": 1.0, "unrealized": 2.0, "total": 3.0})
+    snap = src.snapshot()
+    assert snap["pnl_today"]["CRYPTO"]["total"] == 3.0
+    assert "IN" not in snap["pnl_today"]
