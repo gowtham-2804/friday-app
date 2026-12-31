@@ -109,7 +109,8 @@ def _fresh(ts, max_age_h: float) -> bool:
     if not ts:
         return False
     try:
-        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        ts_s = str(ts)
+        dt = datetime.fromisoformat(ts_s[:-1] + "+00:00" if ts_s.endswith("Z") else ts_s)
     except ValueError:
         return False
     if dt.tzinfo is None:

@@ -96,16 +96,12 @@ def _uk_christmas(year: int) -> list[date]:
     d26 = date(year, 12, 26)
     out: list[date] = []
     # Christmas Day (Dec 25)
-    if d25.weekday() == 5:        # Saturday -> Mon 27
-        out.append(date(year, 12, 27))
-    elif d25.weekday() == 6:      # Sunday -> Tue 27 (Mon is Boxing Day)
+    if d25.weekday() == 5 or d25.weekday() == 6:        # Sat -> Mon 27; Sun -> Tue 27 (Mon is Boxing Day)
         out.append(date(year, 12, 27))
     else:
         out.append(d25)
     # Boxing Day (Dec 26)
-    if d26.weekday() == 5:        # Saturday -> Mon 28
-        out.append(date(year, 12, 28))
-    elif d26.weekday() == 6:      # Sunday -> Mon 28
+    if d26.weekday() == 5 or d26.weekday() == 6:        # weekend -> Mon 28
         out.append(date(year, 12, 28))
     else:
         out.append(d26)

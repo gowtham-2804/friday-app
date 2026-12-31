@@ -359,7 +359,7 @@ class FridayApp:
         for a in (self._snap or {}).get("alerts", [])[:3]:
             try:
                 msg = str(a[3]).splitlines()[0][:120]
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S112
                 continue
             self._append_log(f"Alert: {msg}", "sys")
 
@@ -564,7 +564,7 @@ class FridayApp:
         for a in alerts:
             try:
                 level, when, msg = str(a[2]), fmt_ts(a[1]), str(a[3]).splitlines()[0]
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S112
                 continue
             tree.insert("", tk.END, values=(level.upper(), when, msg[:220]),
                         tags=("down",) if level == "critical" else ("warn",))

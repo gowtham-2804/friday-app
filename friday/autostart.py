@@ -12,7 +12,7 @@ _NAME = "FRIDAY"
 def _reg(*args):
     import subprocess
 
-    return subprocess.run(["reg", *args], capture_output=True, text=True)
+    return subprocess.run(["reg", *args], capture_output=True, text=True, check=False)
 
 
 def _value() -> str | None:

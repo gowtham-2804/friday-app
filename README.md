@@ -39,7 +39,7 @@ stock jobs respect their sessions.
   price-check, trend-scan, sentiment-check, pnl-report, position-audit, news-pulse,
   risk-scan, scoreboard, gap-report, research-digest) plus shared core/heartbeat/risk/
   weekly-digest agents. Stock jobs run in their sessions (IST / New York / London)
-  and skip market holidays; crypto jobs run 24/7. Agent crashes raise a critical alert, not a crash.
+  and skip market holidays; crypto jobs run 24/7. A job never overlaps itself — if its previous run is still going, the tick is skipped, counted (see `python main.py agents`) and logged. Agent crashes raise a critical alert, not a crash.
 - `friday/agents/`: data (prices + stop checks), news, research scoring (offline VADER,
   blended with Yahoo analyst ratings), signals (sentiment + trend, fundamental quality
   gate on PE/ROE/leverage).
@@ -68,6 +68,7 @@ friday/
   analytics.py          portfolio + trade journal + risk summary (read-only)
   report.py             trade report builder
   digest.py             weekly report
+  doctor.py             self-checks: config, database, Yahoo reachability, price freshness
   sentiment_check.py    sentiment-vs-move experiment
   lab.py                multi-rule strategy lab (train/test split)
   api.py                Local/Remote HTTP API for the app window + live dashboard page
@@ -82,7 +83,7 @@ friday/
   power.py              keep-PC-awake (Windows)
   autostart.py          Windows Run-key autostart
   appstate.py           app window state (last active, briefing timestamps)
-tests/test_friday.py    136 offline tests (engine, brokers, scheduler, analytics, CLI)
+tests/test_friday.py    149 offline tests (engine, brokers, scheduler, analytics, CLI)
 ```
 
 ## Keyless commands
@@ -96,7 +97,7 @@ free Yahoo data, the offline scorer and the built-in simulator.
 when each market next opens; `config` shows the effective limits/costs/FX from .env; `trades` lists
 recent closed trades with P&L; `orders` lists the order log (filled + rejected); `sentiment` lists
 recent sentiment readings; `logs` shows the event log; `agents` shows the last run status of every
-scheduled agent (runs, errors, timing); `scoreboard` shows FRIDAY vs buy&hold; `watchlist` shows the
+scheduled agent (runs, errors, skipped, timing); `scoreboard` shows FRIDAY vs buy&hold; `watchlist` shows the
 scan universe; `analytics` gives the full portfolio + journal report (`--days N` sets the journal
 window; includes win rate, profit factor and per-market breakdown).
 `kill` / `unkill` toggle the kill switch; `resume` clears a risk halt after a daily-loss limit.
@@ -141,7 +142,7 @@ after a clap the window comes to the front and you type a command
 checks speaker and microphone step by step.
 
 ## Crypto
-Crypto (BTC, ETH, BNB, SOL, XRP plus 5 watch-only coins) is a third market in the same
+Crypto (12 traded coins plus 20 watch-only — 32 scanned in all) is a third market in the same
 engine: its own risk limits (`CRYPTO_MAX_*` in .env, in USD), 24/7 data collection, and the
 same stop-loss and sentiment rules. Set `CRYPTO_MAX_POSITION_VALUE` etc. to your comfort
 level — crypto is always "open", so FRIDAY watches it around the clock.
@@ -170,6 +171,9 @@ are derived deterministically — Easter via computus, weekday rules for movable
 holidays (Thanksgiving, bank holidays), and observed/substitute-day rules for
 fixed holidays that land on weekends. Crypto has no holidays. Run
 `python main.py holidays` to see the next closures per market.
+
+## Development
+CI (GitHub Actions, Python 3.11 + 3.12) runs on every push and pull request: `ruff check .` (gate pinned in `ruff.toml` — the codebase is clean under both that config and Ruff's full default ruleset), `compileall`, and the offline test suite (`python -m pytest -q`, no network or API keys). To run the same gates locally: `pip install ruff`, then `ruff check .` and `python -m pytest -q`.
 
 ## Not built yet
 Live trading (intentionally blocked — paper mode only), Upstox adapter,

@@ -87,7 +87,8 @@ def _age_min(item: dict) -> float | None:
         try:
             from datetime import datetime
 
-            dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            raw_s = str(raw)
+            dt = datetime.fromisoformat(raw_s[:-1] + "+00:00" if raw_s.endswith("Z") else raw_s)
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=UTC)
             return max(0.0, (datetime.now(UTC) - dt).total_seconds() / 60.0)

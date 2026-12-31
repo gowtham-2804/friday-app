@@ -95,7 +95,7 @@ def fmt_ts(ts) -> str:
     """
     s = str(ts or "")
     try:
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(s[:-1] + "+00:00" if s.endswith("Z") else s)
     except ValueError:
         return s[5:16].replace("T", " ") if len(s) >= 16 else (s or "-")
     if dt.tzinfo is None:

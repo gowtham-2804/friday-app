@@ -661,7 +661,8 @@ def cmd_app(cfg, db, notifier, engine):
     ui_lock = SingleInstance(cfg.db_path + ".app.lock")
     if not ui_lock.acquire():                      # two windows would also mean two microphones answering each other
         try:
-            open(cfg.db_path + ".summon", "w").write("1")
+            with open(cfg.db_path + ".summon", "w") as fh:
+                fh.write("1")
         except OSError:
             pass
         print("The FRIDAY app is already open on this PC. Look for it in your taskbar; I've asked it to come to the front.")
@@ -780,7 +781,7 @@ def cmd_reset(cfg, db, notifier, engine):
     total = 0
     for m in markets:
         ok, msg = engine.clear_positions(m)
-        print(f"  {msg}" if ok else f"  {msg}")
+        print(f"  {msg}")
         if ok:
             total += 1
     print(f"Done. {total} market(s) reset. Trade history is preserved.")
