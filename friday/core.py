@@ -203,7 +203,12 @@ def _stop_monitor_job(cfg, db, notifier, engine, market: Market):
 
 
 def _price_check_job(cfg, db, notifier, market: Market):
-    """Data quality: flags symbols whose last stored price is stale during the session."""
+    """Data quality: flags symbols whose last stored price is stale during the session.
+
+    While the market is open, a stale set raises one deduped warn alert
+    (keyed by the stale symbols, cleared on recovery) instead of silently
+    sitting in the Agents detail until someone looks.
+    """
 
     def fn():
         watch = all_watch(cfg.watch_extra)[market]
@@ -214,6 +219,7 @@ def _price_check_job(cfg, db, notifier, market: Market):
             "SELECT symbol, MAX(ts) AS last_ts FROM prices WHERE market=? "
             "GROUP BY symbol", (market.value,))
         fresh = stale = 0
+        stale_syms = []
         cutoff = (datetime.now(UTC) - timedelta(hours=1)).isoformat(timespec="seconds")
         for r in rows:
             sym = r["symbol"]
@@ -223,6 +229,17 @@ def _price_check_job(cfg, db, notifier, market: Market):
                 fresh += 1
             else:
                 stale += 1
+                stale_syms.append(sym)
+        key = f"price-stale-alert:{market.value}"
+        if stale and notifier is not None and is_open(market):
+            sig = f"{stale}:{','.join(stale_syms)}"
+            if db.get_state(key) != sig:
+                db.set_state(key, sig)
+                shown = ", ".join(stale_syms[:5]) + ("…" if len(stale_syms) > 5 else "")
+                notifier.send("warn", f"{market.value} price check: {stale} watched symbol(s) "
+                            f"stale >1h while market open ({shown})")
+        elif not stale:
+            db.set_state(key, "")
         return f"{fresh} fresh, {stale} stale"
 
     return _market_job(f"{market.value}-price-check", fn, 60.0, db)
@@ -500,6 +517,17 @@ def _market_agents(cfg, db, notifier, engine, market: Market) -> list[Job]:
     ]
 
 
+def _skip_alert(notifier: Notifier):
+    """Overlap-skip warner wired into the scheduler: every 5th skipped tick
+    for a job raises one warn alert (bounded noise if Yahoo hangs)."""
+    def _alert(name: str, skipped: int) -> None:
+        if skipped % 5 == 0:
+            notifier.send("warn", f"agent {name}: {skipped} ticks skipped "
+                        "(previous run still running each time)")
+
+    return _alert
+
+
 def build_scheduler(cfg: Config, db: DB, notifier: Notifier, engine) -> Scheduler:
     sch = Scheduler()
     for m in Market:
@@ -508,6 +536,7 @@ def build_scheduler(cfg: Config, db: DB, notifier: Notifier, engine) -> Schedule
     sch.add(_core_alive_job(cfg, db))
     sch.add(_risk_monitor_job(cfg, db, notifier, engine))
     sch.add(_digest_job(cfg, db, notifier, engine))
+    sch.on_skip = _skip_alert(notifier)
     return sch
 
 

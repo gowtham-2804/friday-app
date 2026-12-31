@@ -25,6 +25,7 @@ stock jobs respect their sessions.
     python main.py agents       # last run status of every scheduled agent
     python main.py export trades    # export trade history to a CSV
     python main.py reset all     # clear paper positions (keeps trade history)
+    python main.py backup        # timestamped SQLite backup into backups/ (safe while running)
     python main.py run          # start the always-on scheduler
 
 ## Design
@@ -39,7 +40,7 @@ stock jobs respect their sessions.
   price-check, trend-scan, sentiment-check, pnl-report, position-audit, news-pulse,
   risk-scan, scoreboard, gap-report, research-digest) plus shared core/heartbeat/risk/
   weekly-digest agents. Stock jobs run in their sessions (IST / New York / London)
-  and skip market holidays; crypto jobs run 24/7. A job never overlaps itself — if its previous run is still going, the tick is skipped, counted (see `python main.py agents`) and logged. Agent crashes raise a critical alert, not a crash.
+  and skip market holidays; crypto jobs run 24/7. A job never overlaps itself — if its previous run is still going, the tick is skipped, counted (see `python main.py agents`), logged, and every 5th skip raises a warn alert. Agent crashes raise a critical alert, not a crash.
 - `friday/agents/`: data (prices + stop checks), news, research scoring (offline VADER,
   blended with Yahoo analyst ratings), signals (sentiment + trend, fundamental quality
   gate on PE/ROE/leverage).
@@ -90,7 +91,7 @@ tests/test_friday.py    149 offline tests (engine, brokers, scheduler, analytics
     python main.py prices | news | research | signals | backtest | holidays
     python main.py config | trades | markets | scoreboard | watchlist | analytics | report
     python main.py orders | sentiment | logs | agents | status | kill | unkill | resume | doctor
-    python main.py reset | export | digest
+    python main.py reset | export | digest | backup
 No API keys needed for anything — prices, news, research scoring and paper trading all run on
 free Yahoo data, the offline scorer and the built-in simulator.
 `holidays` shows each market's next closures (holidays + weekends); `markets` shows live status and
@@ -103,7 +104,7 @@ window; includes win rate, profit factor and per-market breakdown).
 `kill` / `unkill` toggle the kill switch; `resume` clears a risk halt after a daily-loss limit.
 `reset <IN|US|CRYPTO|UK|all>` clears open paper positions (trade history is kept);
 `export [trades|orders|sentiment|positions]` writes a CSV for Excel/pandas;
-`digest --send` shows the weekly report as a desktop pop-up (default: print to console).
+`digest --send` shows the weekly report as a desktop pop-up (default: print to console). Stale prices during a session (the `price-check` agent) and repeatedly skipped agent ticks also raise warn alerts.
 
 ## Alerts (database + desktop pop-ups, no keys)
 Every alert is recorded in the database (see `python main.py logs`). On this Windows PC,
@@ -173,7 +174,7 @@ fixed holidays that land on weekends. Crypto has no holidays. Run
 `python main.py holidays` to see the next closures per market.
 
 ## Development
-CI (GitHub Actions, Python 3.11 + 3.12) runs on every push and pull request: `ruff check .` (gate pinned in `ruff.toml` — the codebase is clean under both that config and Ruff's full default ruleset), `compileall`, and the offline test suite (`python -m pytest -q`, no network or API keys). To run the same gates locally: `pip install ruff`, then `ruff check .` and `python -m pytest -q`.
+CI (GitHub Actions, Python 3.11 + 3.12) runs on every push and pull request: `ruff check .` (gate pinned in `ruff.toml` — the codebase is clean under both that config and Ruff's full default ruleset), `compileall`, a coverage report (uploaded as a CI artifact), and the offline test suite (`python -m pytest -q --cov=friday`, no network or API keys). To run the same gates locally: `pip install ruff`, then `ruff check .` and `python -m pytest -q`.
 
 ## Not built yet
 Live trading (intentionally blocked — paper mode only), Upstox adapter,

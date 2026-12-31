@@ -2174,3 +2174,150 @@ def test_dashboard_agents_table_has_skipped_column():
     html = render_page(None, live=True)
     assert "<th>Skipped</th>" in html
     assert 'colspan="6"' in html and "emptyRow(6," in html
+
+
+# ------------------------------------------------- completion: alerts, uptime, backup
+
+def test_price_check_alerts_once_per_stale_episode(cfg, db, monkeypatch):
+    """Open market + stale symbol -> one deduped warn; recovery re-arms it."""
+    from datetime import UTC, datetime, timedelta
+
+    from friday import core
+    monkeypatch.setattr(core, "is_open", lambda market, now=None: True)
+    n = StubNotifier(db)
+    job = core._price_check_job(cfg, db, n, Market.IN)
+    db.record_prices("IN", {"RELIANCE": 100.0})  # fresh (stamped now)
+    old_ts = (datetime.now(UTC) - timedelta(hours=2)).isoformat(timespec="seconds")
+    db._exec("INSERT INTO prices(ts, market, symbol, price) VALUES(?,?,?,?)",
+             (old_ts, "IN", "TCS", 100.0))
+    assert job.fn() == "1 fresh, 1 stale"
+    warns = [m for lvl, m in n.messages if lvl == "warn"]
+    assert len(warns) == 1 and "TCS" in warns[0] and "stale" in warns[0]
+    assert job.fn() == "1 fresh, 1 stale"  # same episode: deduped, no second alert
+    assert len([m for lvl, m in n.messages if lvl == "warn"]) == 1
+    db.record_prices("IN", {"TCS": 101.0})  # recovery clears the episode
+    assert job.fn() == "2 fresh, 0 stale"
+    old2 = (datetime.now(UTC) - timedelta(hours=3)).isoformat(timespec="seconds")
+    db._exec("INSERT INTO prices(ts, market, symbol, price) VALUES(?,?,?,?)",
+             (old2, "IN", "INFY", 100.0))
+    assert job.fn() == "2 fresh, 1 stale"
+    warns = [m for lvl, m in n.messages if lvl == "warn"]
+    assert len(warns) == 2 and "INFY" in warns[1]
+
+
+def test_price_check_silent_when_market_closed(cfg, db, monkeypatch):
+    """Closed market: stale prices are expected overnight -- counted, not alerted."""
+    from datetime import UTC, datetime, timedelta
+
+    from friday import core
+    monkeypatch.setattr(core, "is_open", lambda market, now=None: False)
+    n = StubNotifier(db)
+    job = core._price_check_job(cfg, db, n, Market.IN)
+    old_ts = (datetime.now(UTC) - timedelta(hours=5)).isoformat(timespec="seconds")
+    db._exec("INSERT INTO prices(ts, market, symbol, price) VALUES(?,?,?,?)",
+             (old_ts, "IN", "TCS", 100.0))
+    assert job.fn() == "0 fresh, 1 stale"
+    assert [m for lvl, m in n.messages if lvl == "warn"] == []
+
+
+def test_status_shows_uptime_and_last_downtime(cfg, db, engine, capsys):
+    """status surfaces the recorded uptime + downtime history (previously write-only)."""
+    from datetime import UTC, datetime, timedelta
+
+    import main
+    started = (datetime.now(UTC) - timedelta(hours=26)).isoformat(timespec="seconds")
+    db.set_state("core_started", started)
+    db.set_state_json("downtime_log", [
+        {"from": "2026-12-30T00:00:00+00:00", "to": "2026-12-30T01:00:00+00:00", "seconds": 3600.0},
+        {"from": "2026-12-31T00:00:00+00:00", "to": "2026-12-31T01:30:00+00:00", "seconds": 5400.0},
+    ])
+    main.cmd_status(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    assert "uptime: 26 h" in out
+    assert "last downtime: 1 h 30 min" in out
+    assert "2 recorded stop(s)" in out
+
+
+def test_backup_command_writes_restorable_copy(cfg, db, engine, tmp_path, capsys):
+    """`main.py backup` writes a timestamped copy holding the same rows."""
+    import sqlite3
+
+    import main
+    db.record_trade("IN", "RELIANCE", 1, 100.0, 110.0, 10.0, "x")
+    dest = tmp_path / "backups"
+    main.OPTIONS["backup_dest"] = str(dest)
+    try:
+        main.cmd_backup(cfg, db, None, engine)
+    finally:
+        main.OPTIONS["backup_dest"] = ""
+    assert "backup written:" in capsys.readouterr().out
+    files = list(dest.glob("friday-*.db"))
+    assert len(files) == 1
+    conn = sqlite3.connect(str(files[0]))
+    try:
+        n = conn.execute("SELECT COUNT(*) FROM trades").fetchone()[0]
+    finally:
+        conn.close()
+    assert n == 1
+
+
+def test_scheduler_on_skip_callback_receives_name_and_count():
+    """The scheduler fires on_skip(name, cumulative_skips) per overlap-skip."""
+    import threading
+    import time
+
+    from friday.scheduler import Job, Scheduler
+
+    sch = Scheduler()
+    calls = []
+    sch.on_skip = lambda name, skipped: calls.append((name, skipped))
+    started, release = threading.Event(), threading.Event()
+
+    def slow():
+        started.set()
+        release.wait(timeout=10)
+        return "done"
+
+    job = Job("slow-job", slow, 0.05)
+    sch.add(job)
+    try:
+        sch.tick()
+        assert started.wait(timeout=3)
+        for _ in range(2):
+            job.last_run = time.time() - 10 * job.period
+            sch.tick()
+    finally:
+        release.set()
+    assert _wait_until(lambda: job.runs == 1 and not job.running)
+    assert calls == [("slow-job", 1), ("slow-job", 2)]
+
+
+def test_skip_alert_warns_every_fifth_skip(db):
+    """Core wiring: warn at skipped counts 5, 10, ... only (bounded noise)."""
+    from friday.core import _skip_alert
+
+    n = StubNotifier(db)
+    alert = _skip_alert(n)
+    for count in (1, 4, 6, 9):
+        alert("IN-data", count)
+    assert n.messages == []
+    alert("IN-data", 5)
+    assert len(n.messages) == 1
+    level, msg = n.messages[0]
+    assert level == "warn" and "IN-data" in msg and "5 ticks skipped" in msg
+    alert("IN-data", 10)
+    assert len(n.messages) == 2
+
+
+def test_version_flag_prints_package_version():
+    """`python main.py --version` prints the package version and exits 0."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from friday import __version__
+    root = Path(__file__).resolve().parent.parent
+    proc = subprocess.run([sys.executable, "main.py", "--version"], cwd=root,
+                          capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert __version__ in proc.stdout
