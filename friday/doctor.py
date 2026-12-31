@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from .config import Config
 from .db import DB, today_utc
@@ -75,7 +75,7 @@ def _age_s(ts: str, now: datetime) -> float | None:
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return (now - dt).total_seconds()
 
 
@@ -132,7 +132,7 @@ def run_checks(cfg: Config, db: DB, engine=None, *, check_yahoo: bool = True,
     # Prices: how fresh is the newest stored price per market? A closed
     # market is expected to go stale (overnight, weekends, holidays), so
     # freshness only gates markets that are open right now (is_open).
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for m in Market:
         name = f"price freshness {m.value}"
         try:

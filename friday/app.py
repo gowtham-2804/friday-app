@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import queue
 import tkinter as tk
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from tkinter import ttk
 
 from .appstate import AppState
@@ -347,8 +347,8 @@ class FridayApp:
         except ValueError:
             return
         if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
-        gap = (datetime.now(timezone.utc) - ts).total_seconds()
+            ts = ts.replace(tzinfo=UTC)
+        gap = (datetime.now(UTC) - ts).total_seconds()
         if gap < 300:
             return
         from .viewmodel import human_gap

@@ -16,7 +16,7 @@ the remote app window and the browser dashboard unchanged.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 MARKET_ORDER = ("IN", "US", "CRYPTO", "UK")
 MARKET_LABELS = {
@@ -99,7 +99,7 @@ def fmt_ts(ts) -> str:
     except ValueError:
         return s[5:16].replace("T", " ") if len(s) >= 16 else (s or "-")
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt.astimezone().strftime("%d %b %H:%M")
 
 
@@ -290,7 +290,7 @@ def build_ui(cfg, db, engine, base: dict, experiment: dict | None = None) -> dic
     except Exception:
         port_markets = {}
 
-    today = datetime.now(timezone.utc).date().isoformat()
+    today = datetime.now(UTC).date().isoformat()
     try:
         todays_trades = db.trades_on(today)
     except Exception:

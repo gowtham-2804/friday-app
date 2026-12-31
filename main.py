@@ -1,35 +1,36 @@
 import argparse
+import logging
 import os
+import sys
 import threading
 import time as time_module
-import logging
-import sys
+from datetime import UTC
 
-from friday.brokers.paper import PaperBroker
-from friday.config import load_config
-from friday.db import DB, today_utc
-from friday.engine import Engine
-from friday.models import Market, OrderIntent, Side
 from friday import autostart
-from friday.alerts import DesktopChannel
-from friday.api import make_server, serve_in_thread
-from friday.core import start_core
-from friday.digest import build_digest, portfolio_text
-from friday.doctor import format_checks, run_checks
-from friday.heartbeat import is_alive
-from friday.holidays import describe, next_closures
-from friday.lock import SingleInstance
-from friday.power import allow_sleep, keep_awake
-from friday.lab import default_configs, index_reference, lab
-from friday.report import build_report
-from friday.sentiment_check import analyse, format_report, observations
-from friday.notify import Notifier
-from friday.scheduler import is_open, next_open
 from friday.agents.data_agent import DataAgent
 from friday.agents.news import get_headlines
-from friday.analytics import render as analytics_render
 from friday.agents.research_agent import ResearchAgent
 from friday.agents.signal_agent import SignalAgent, backtest, robust, sweep, yf_bars
+from friday.alerts import DesktopChannel
+from friday.analytics import render as analytics_render
+from friday.api import make_server, serve_in_thread
+from friday.brokers.paper import PaperBroker
+from friday.config import load_config
+from friday.core import start_core
+from friday.db import DB, today_utc
+from friday.digest import build_digest, portfolio_text
+from friday.doctor import format_checks, run_checks
+from friday.engine import Engine
+from friday.heartbeat import is_alive
+from friday.holidays import describe, next_closures
+from friday.lab import default_configs, index_reference, lab
+from friday.lock import SingleInstance
+from friday.models import Market, OrderIntent, Side
+from friday.notify import Notifier
+from friday.power import allow_sleep, keep_awake
+from friday.report import build_report
+from friday.scheduler import is_open, next_open
+from friday.sentiment_check import analyse, format_report, observations
 from friday.watchlist import WATCHLIST, all_watch, yf_symbol
 
 
@@ -537,7 +538,7 @@ def cmd_scoreboard(cfg, db, notifier, engine):
 
 def cmd_watchlist(cfg, db, notifier, engine):
     """Show the scan universe per market: traded tier and watch-only tier."""
-    from friday.watchlist import WATCHLIST, WATCH_EXTRA
+    from friday.watchlist import WATCH_EXTRA, WATCHLIST
     print("FRIDAY scan universe")
     print("=" * 44)
     for m in Market:
@@ -818,8 +819,8 @@ def cmd_holidays(cfg, db, notifier, engine):
 
 def cmd_markets(cfg, db, notifier, engine):
     """Show each market's live status and when it next opens."""
-    from datetime import datetime, timezone
-    now = datetime.now(timezone.utc)
+    from datetime import datetime
+    now = datetime.now(UTC)
     print("FRIDAY market status")
     print("=" * 44)
     for m in Market:

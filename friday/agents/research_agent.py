@@ -11,9 +11,9 @@ from ..db import DB
 from ..models import Market
 from ..notify import Notifier
 from ..watchlist import all_watch
-from .news import _REGION, yf_news
 from .fundamentals import analyst_score, get_fundamentals
 from .fundamentals import summary as fund_summary
+from .news import _REGION, yf_news
 
 try:
     from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer

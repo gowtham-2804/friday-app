@@ -14,7 +14,7 @@ plus shared agents (heartbeat, core-alive, risk-monitor, weekly-digest)
 from __future__ import annotations
 
 import threading
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 from .agents.data_agent import DataAgent
 from .agents.news import _REGION, yf_news
@@ -213,7 +213,7 @@ def _price_check_job(cfg, db, notifier, market: Market):
             "SELECT symbol, MAX(ts) AS last_ts FROM prices WHERE market=? "
             "GROUP BY symbol", (market.value,))
         fresh = stale = 0
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds")
+        cutoff = (datetime.now(UTC) - timedelta(hours=1)).isoformat(timespec="seconds")
         for r in rows:
             sym = r["symbol"]
             if sym not in watch:
@@ -327,7 +327,7 @@ def _risk_scan_job(cfg, db, notifier, engine, market: Market):
     """Per-market risk status: kill switch, halt and day loss against the loss limit."""
 
     def fn():
-        max_pos, max_open, max_loss = cfg.limits_for(market.value)
+        _max_pos, _max_open, max_loss = cfg.limits_for(market.value)
         broker = engine.brokers.get(market)
         realized = sum(float(t[7]) for t in db.trades_on(str(today_utc()))
                        if t[2] == market.value)
@@ -547,14 +547,14 @@ class Core:
         try:
             start_dt = datetime.fromisoformat(started)
             if start_dt.tzinfo is None:
-                start_dt = start_dt.replace(tzinfo=timezone.utc)
+                start_dt = start_dt.replace(tzinfo=UTC)
         except (ValueError, TypeError):
             return
         log = self.db.get_state_json("downtime_log", []) or []
         if not isinstance(log, list):
             log = []
         log.append({"from": started, "to": now_iso(),
-                    "seconds": (datetime.now(timezone.utc) - start_dt).total_seconds()})
+                    "seconds": (datetime.now(UTC) - start_dt).total_seconds()})
         self.db.set_state_json("downtime_log", log)
         self.db.set_state("core_started", "")
 

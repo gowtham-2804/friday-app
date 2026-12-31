@@ -14,7 +14,7 @@ stays cheap. Every helper is total: missing Yahoo fields degrade to None
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 CACHE_HOURS = 24
 
@@ -113,8 +113,8 @@ def _fresh(ts, max_age_h: float) -> bool:
     except ValueError:
         return False
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return (datetime.now(timezone.utc) - dt).total_seconds() <= max_age_h * 3600
+        dt = dt.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - dt).total_seconds() <= max_age_h * 3600
 
 
 def get_fundamentals(db, ticker: str, max_age_h: float = CACHE_HOURS) -> dict:
@@ -131,7 +131,7 @@ def get_fundamentals(db, ticker: str, max_age_h: float = CACHE_HOURS) -> dict:
         if db is not None:
             db.set_state_json(_cache_key(ticker), {
                 "info": info,
-                "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "ts": datetime.now(UTC).isoformat(timespec="seconds"),
             })
         return info
     return (cached or {}).get("info") or {}

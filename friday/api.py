@@ -16,7 +16,6 @@ from .config import Config
 from .db import DB
 from .models import Market
 
-
 # --------------------------------------------------------------------- sources
 
 class LocalSource:

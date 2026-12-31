@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from .db import DB, now_iso
 
@@ -23,7 +23,7 @@ def is_alive(db: DB, within_s: float = 300) -> bool:
     try:
         ts = datetime.fromisoformat(raw)
         if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
-        return (datetime.now(timezone.utc) - ts).total_seconds() < within_s
+            ts = ts.replace(tzinfo=UTC)
+        return (datetime.now(UTC) - ts).total_seconds() < within_s
     except (ValueError, TypeError):
         return False
