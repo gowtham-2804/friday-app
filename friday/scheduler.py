@@ -3,11 +3,14 @@
 India and the US have fixed sessions; CRYPTO trades 24/7, so its data job runs
 around the clock. The scheduler is a simple tick loop: each job declares an
 interval and the loop runs it when it is due, in its own thread, recording run
-metadata under state key "agent:<name>".
+metadata under state key "agent:<name>". A job never overlaps itself: if the
+previous run is still going when the next tick is due, that tick is skipped,
+counted on the job (job.skipped) and logged to stderr.
 """
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -91,6 +94,8 @@ class Job:
     last_run: float = 0.0
     runs: int = 0                   # cumulative runs in this process
     errors: int = 0                 # cumulative failures in this process
+    skipped: int = 0                # ticks skipped (previous run still going)
+    running: bool = False           # a run is in flight (overlap guard)
     last_error: str = ""
 
     @property
@@ -103,6 +108,8 @@ class Scheduler:
     jobs: list[Job] = field(default_factory=list)
     _stop: threading.Event = field(default_factory=threading.Event)
     _thread: threading.Thread | None = None
+    # Guards job.runs/errors/skipped/running updates across the tick thread
+    # and the per-run worker threads.
     _count_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def add(self, job: Job) -> None:
@@ -130,8 +137,38 @@ class Scheduler:
         for job in self.jobs:
             if not self._due(job, now):
                 continue
-            job.last_run = now
-            threading.Thread(target=self._run_job, args=(job,), daemon=True).start()
+            # Overlap guard: never run a job concurrently with itself. If the
+            # previous run is still in flight (it outlived its period), this
+            # tick is skipped: counted on the job, logged to stderr, and
+            # recorded as a skipped=1 delta for the persistent recorder.
+            # last_run still advances, so the next attempt falls due one
+            # period from now instead of re-skipping on every scheduler wake.
+            with self._count_lock:
+                job.last_run = now
+                if job.running:
+                    job.skipped += 1
+                    skipped = job.skipped
+                else:
+                    skipped = 0
+                    job.running = True
+            if skipped:
+                print(f"[scheduler] job {job.name} skipped (#{skipped}): "
+                      "previous run still running", file=sys.stderr)
+                self._record(job, {"running": True, "ok": True,
+                                   "last_run": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                   "detail": "skipped: previous run still running",
+                                   "seconds": 0.0, "runs": 0, "errors": 0, "skipped": 1,
+                                   "last_error": job.last_error})
+                continue
+            try:
+                threading.Thread(target=self._run_job, args=(job,), daemon=True).start()
+            except RuntimeError as e:  # thread could not start: clear the guard flag
+                with self._count_lock:
+                    job.running = False
+                    job.errors += 1
+                    job.last_error = f"RuntimeError: {str(e)[:200]}"
+                print(f"[scheduler] job {job.name} could not start: "
+                      f"RuntimeError: {e}", file=sys.stderr)
 
     def _record(self, job: Job, meta: dict) -> None:
         if job.record is None:
@@ -141,21 +178,24 @@ class Scheduler:
         except Exception as e:
             # Never swallow silently: a job that cannot record is a problem
             # worth seeing in the console.
-            import sys as _sys
-
             print(f"[scheduler] job {job.name} could not record run metadata: "
-                  f"{type(e).__name__}: {e}", file=_sys.stderr)
+                  f"{type(e).__name__}: {e}", file=sys.stderr)
 
     def _run_job(self, job: Job) -> None:
         # The meta handed to job.record() carries per-invocation DELTAS:
-        # runs=0/errors=0 while running, runs=1 on completion, errors=1 only
-        # when this run failed. Persistent cumulative counters are the
-        # recorder's job (see friday/core.py _recorder, which adds the deltas
-        # onto the previously stored counts); job.runs/job.errors keep the
-        # in-process totals for anything inspecting the scheduler directly.
+        # runs=0/errors=0/skipped=0 while running, runs=1 on completion,
+        # errors=1 only when this run failed, skipped=1 only for a tick the
+        # overlap guard skipped (see tick()). Persistent cumulative counters
+        # are the recorder's job (see friday/core.py _recorder, which adds the
+        # deltas onto the previously stored counts); job.runs/job.errors/
+        # job.skipped keep the in-process totals for anything inspecting the
+        # scheduler directly.
         start = time.time()
+        with self._count_lock:
+            job.running = True  # tick() already set this; covers direct calls too
         meta = {"running": True, "ok": True, "last_run": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "detail": "", "seconds": 0.0, "runs": 0, "errors": 0, "last_error": job.last_error}
+                "detail": "", "seconds": 0.0, "runs": 0, "errors": 0, "skipped": 0,
+                "last_error": job.last_error}
         self._record(job, meta)  # publish running=True before the work starts
         failed = False
         try:
@@ -173,6 +213,7 @@ class Scheduler:
             meta["runs"] = 1
             meta["errors"] = 1 if failed else 0
             with self._count_lock:
+                job.running = False
                 job.runs += 1
                 if failed:
                     job.errors += 1

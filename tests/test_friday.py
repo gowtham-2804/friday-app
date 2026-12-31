@@ -1114,13 +1114,19 @@ def test_daily_loss_halt_unrealized(cfg, db, engine):
     assert engine.halted is False
 
 
-def test_doctor_with_engine(cfg, db, engine):
+def test_doctor_with_engine(cfg, db, engine, monkeypatch):
     """Doctor reports core-alive and the safety switches when given an engine."""
+    from friday import doctor
     from friday.doctor import run_checks
+    # Stub the network probe: the suite stays offline, the row still appears.
+    monkeypatch.setattr(doctor, "_probe_yahoo",
+                        lambda timeout_s=4.0: (True, "HTTP 200 (stub)"))
     names = [c[0] for c in run_checks(cfg, db, engine)]
     assert "core alive" in names
     assert "kill switch" in names
     assert "risk halt" in names
+    assert "yahoo reachability" in names
+    assert any(n.startswith("price freshness") for n in names)
 
 
 def test_dashboard_command(cfg, db, engine, tmp_path, monkeypatch, capsys):
@@ -1881,3 +1887,223 @@ def test_config_fundamentals_defaults():
     assert c.analyst_weight == 0.3 and c.analyst_min_opinions == 3
     assert c.fundamentals_gate is True
     assert c.fund_max_pe == 40.0 and c.fund_min_roe == 0.05 and c.fund_max_debt_equity == 2.0
+
+
+# -------------------------------------------------------------------------- scheduler overlap guard
+
+def _wait_until(predicate, timeout_s=3.0):
+    import time
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+def test_scheduler_skips_when_previous_run_still_running(capsys):
+    """A job whose previous run outlived its period is skipped, counted and
+    logged -- never run concurrently with itself."""
+    import threading
+    import time
+
+    from friday.scheduler import Job, Scheduler
+
+    sch = Scheduler()
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def slow():
+        calls.append(1)
+        started.set()
+        release.wait(timeout=10)
+        return "slow done"
+
+    job = Job("slow-job", slow, 0.05)
+    sch.add(job)
+    try:
+        sch.tick()  # first run starts (last_run=0 -> due immediately)
+        assert started.wait(timeout=3)
+        # Pretend the 50ms period elapsed twice while run #1 is still going.
+        for expected_skips in (1, 2):
+            job.last_run = time.time() - 10 * job.period
+            sch.tick()
+            assert job.skipped == expected_skips
+            assert len(calls) == 1  # no overlapping second run started
+            err = capsys.readouterr().err
+            assert "slow-job" in err and "skipped" in err
+    finally:
+        release.set()
+    assert _wait_until(lambda: job.runs == 1 and not job.running)
+    # Once finished, the next due tick runs normally again (no catch-up burst).
+    job.last_run = time.time() - 10 * job.period
+    sch.tick()
+    assert _wait_until(lambda: len(calls) == 2 and job.runs == 2)
+    assert job.skipped == 2
+
+
+def test_scheduler_fast_job_never_skips():
+    """A job that finishes inside its period is never skipped."""
+    import time
+
+    from friday.scheduler import Job, Scheduler
+
+    sch = Scheduler()
+    calls = []
+    job = Job("fast-job", lambda: calls.append(1) or "ok", 0.05)
+    sch.add(job)
+    for _ in range(3):
+        job.last_run = time.time() - 10 * job.period
+        sch.tick()
+        assert _wait_until(lambda: not job.running)
+    assert len(calls) == 3
+    assert job.runs == 3
+    assert job.skipped == 0
+
+
+def test_scheduler_skip_counted_in_recorded_state(db):
+    """Skips persist cumulatively via the recorder's skipped delta."""
+    import threading
+    import time
+
+    from friday.core import _recorder
+    from friday.scheduler import Job, Scheduler
+
+    sch = Scheduler()
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow():
+        started.set()
+        release.wait(timeout=10)
+        return "done"
+
+    job = Job("slow-rec", slow, 0.05, record=_recorder(db, "slow-rec"))
+    sch.add(job)
+    try:
+        sch.tick()
+        assert started.wait(timeout=3)
+        job.last_run = time.time() - 10 * job.period
+        sch.tick()  # skipped while run #1 is in flight
+        meta = db.get_state_json("agent:slow-rec")
+        assert meta["skipped"] == 1
+        assert meta["running"] is True
+        assert meta["runs"] == 0  # the skipped tick is not a run
+    finally:
+        release.set()
+    assert _wait_until(lambda: job.runs == 1 and not job.running)
+    meta = db.get_state_json("agent:slow-rec")
+    assert meta["runs"] == 1
+    assert meta["skipped"] == 1  # the finishing run does not erase the skip
+    assert meta["running"] is False
+
+
+# -------------------------------------------------------------------------- doctor diagnostics
+
+def test_doctor_yahoo_probe_times_out_instead_of_hanging(monkeypatch):
+    """The probe is timeout-guarded: a hung attempt reports a timeout fast."""
+    import time
+
+    from friday import doctor
+
+    def hang(timeout_s):
+        time.sleep(1.5)
+        return True, "HTTP 200"
+
+    monkeypatch.setattr(doctor, "_yahoo_reachable_once", hang)
+    t0 = time.monotonic()
+    ok, detail = doctor._probe_yahoo(timeout_s=0.2)
+    elapsed = time.monotonic() - t0
+    assert ok is False
+    assert "timed out" in detail
+    assert elapsed < 1.0  # did not wait out the 1.5s hang
+
+
+def test_doctor_yahoo_probe_exception_becomes_failure(monkeypatch):
+    """An unexpected probe error is a failed check row, never a crash."""
+    from friday import doctor
+
+    def boom(timeout_s):
+        raise RuntimeError("dns exploded")
+
+    monkeypatch.setattr(doctor, "_yahoo_reachable_once", boom)
+    ok, detail = doctor._probe_yahoo(timeout_s=1.0)
+    assert ok is False
+    assert "RuntimeError" in detail and "dns exploded" in detail
+
+
+def test_doctor_yahoo_row_reports_reachability(monkeypatch, cfg, db):
+    from friday import doctor
+    from friday.doctor import run_checks
+
+    monkeypatch.setattr(doctor, "_probe_yahoo",
+                        lambda timeout_s=4.0: (True, "HTTP 200 (stub)"))
+    rows = {name: (ok, detail) for name, ok, detail in run_checks(cfg, db)}
+    assert rows["yahoo reachability"] == (True, "HTTP 200 (stub)")
+
+    monkeypatch.setattr(doctor, "_probe_yahoo",
+                        lambda timeout_s=4.0: (False, "timed out after 4s"))
+    rows = {name: (ok, detail) for name, ok, detail in run_checks(cfg, db)}
+    assert rows["yahoo reachability"][0] is False
+    assert "timed out" in rows["yahoo reachability"][1]
+
+    def exploding_probe(timeout_s=4.0):
+        raise AssertionError("probe must not run when check_yahoo=False")
+
+    monkeypatch.setattr(doctor, "_probe_yahoo", exploding_probe)
+    rows = {name: (ok, detail) for name, ok, detail in run_checks(cfg, db, check_yahoo=False)}
+    assert "yahoo reachability" not in rows
+
+
+def test_doctor_price_freshness_open_market(monkeypatch, cfg, db):
+    """Open market: fresh latest price passes; stale or missing prices fail."""
+    from datetime import datetime, timedelta, timezone
+
+    from friday import doctor
+    from friday.doctor import run_checks
+
+    monkeypatch.setattr(doctor, "is_open", lambda market, now=None: True)
+    db.record_prices("IN", {"RELIANCE": 100.0})  # stamped now -> fresh
+    old_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(timespec="seconds")
+    db._exec("INSERT INTO prices(ts, market, symbol, price) VALUES(?,?,?,?)",
+             (old_ts, "US", "AAPL", 100.0))
+    rows = {name: (ok, detail) for name, ok, detail in run_checks(cfg, db, check_yahoo=False)}
+    assert rows["price freshness IN"][0] is True
+    assert "latest price" in rows["price freshness IN"][1]
+    assert rows["price freshness US"][0] is False
+    assert "stale" in rows["price freshness US"][1]
+    # Open (stubbed) but no prices stored at all -> fail with the reason.
+    assert rows["price freshness CRYPTO"][0] is False
+    assert "no prices" in rows["price freshness CRYPTO"][1]
+
+
+def test_doctor_price_freshness_closed_market_never_fails(monkeypatch, cfg, db):
+    """Closed market: stale or missing prices are expected, never a failure."""
+    from datetime import datetime, timedelta, timezone
+
+    from friday import doctor
+    from friday.doctor import run_checks
+
+    monkeypatch.setattr(doctor, "is_open", lambda market, now=None: False)
+    old_ts = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(timespec="seconds")
+    db._exec("INSERT INTO prices(ts, market, symbol, price) VALUES(?,?,?,?)",
+             (old_ts, "US", "AAPL", 100.0))
+    rows = {name: (ok, detail) for name, ok, detail in run_checks(cfg, db, check_yahoo=False)}
+    for m in ("IN", "US", "CRYPTO", "UK"):
+        assert rows[f"price freshness {m}"][0] is True, m
+    assert "market closed" in rows["price freshness US"][1]
+    assert "latest price" in rows["price freshness US"][1]  # the stale ts is still reported
+    assert "market closed" in rows["price freshness IN"][1]  # no prices yet, still OK when closed
+
+
+def test_stop_monitor_docstring_matches_its_interval(cfg, db, engine):
+    """Regression: the docstring said 'every 2 minutes' while the job ran
+    every 30s -- the sweep cadence is a safety property, keep them in sync."""
+    from friday.core import _stop_monitor_job
+
+    job = _stop_monitor_job(cfg, db, StubNotifier(db), engine, Market.IN)
+    assert job.interval_s == 30.0
+    doc = (_stop_monitor_job.__doc__ or "").lower()
+    assert "30" in doc
+    assert "2 minutes" not in doc and "every 2" not in doc
