@@ -103,35 +103,6 @@ class VoiceManager:
             return False
         return rms > 0.05 * self.sensitivity
 
-    # ---- one-shot helpers used by the GUI and CLI ----
-
-    def listen_phrase(self, timeout: float = 2.0) -> str:
-        """Record one phrase and return the matched command (or '' if none)."""
-        if not _audio_available():
-            return ""
-        try:
-            rec = sd.rec(int(_SAMPLE_RATE * timeout), samplerate=_SAMPLE_RATE,
-                         channels=1, dtype="float32", device=self.device)
-            sd.wait()
-        except Exception:  # noqa: BLE001
-            return ""
-        return self.match_phrase(rec[:, 0])
-
-    def match_phrase(self, samples) -> str:
-        # Simple energy-based recognition: the phrase is the loudest speech window.
-        sr = _SAMPLE_RATE
-        frame = int(0.02 * sr)
-        if len(samples) < frame:
-            return ""
-        rms = [float(np.sqrt(np.mean(samples[i:i + frame] ** 2)))
-               for i in range(0, len(samples) - frame, frame)]
-        if not rms or max(rms) < 0.01 * self.sensitivity:
-            return ""
-        peak = int(np.argmax(rms))
-        start = max(0, (peak - 20) * frame)
-        end = min(len(samples), start + int(1.2 * sr))
-        return self._recognize(samples[start:end])
-
     def _recognize(self, samples) -> str:
         """Turn a recorded phrase into text (lower-cased), or "" if unheard.
 
