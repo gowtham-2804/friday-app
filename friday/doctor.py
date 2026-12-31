@@ -124,6 +124,11 @@ def run_checks(cfg: Config, db: DB, engine=None, *, check_yahoo: bool = True,
         add("database readable", True, f"{len(trades)} trades, {len(orders)} recent order rows")
     except Exception as e:  # noqa: BLE001
         add("database readable", False, str(e))
+    try:
+        db_ok, db_detail = db.integrity_check()
+        add("database integrity", db_ok, db_detail)
+    except Exception as e:  # noqa: BLE001 -- report it and keep checking the rest
+        add("database integrity", False, str(e))
     # Network: can this machine reach Yahoo at all? Timeout-guarded so a
     # dead connection delays doctor by seconds, never hangs it.
     if check_yahoo:

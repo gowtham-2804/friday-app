@@ -26,6 +26,7 @@ stock jobs respect their sessions.
     python main.py export trades    # export trade history to a CSV
     python main.py reset all     # clear paper positions (keeps trade history)
     python main.py backup        # timestamped SQLite backup into backups/ (safe while running)
+    python main.py restore <f>   # restore a backup (safety backup taken first; stop FRIDAY first)
     python main.py run          # start the always-on scheduler
 
 ## Design
@@ -35,7 +36,7 @@ stock jobs respect their sessions.
   and stop-loss monitoring that force-closes positions when the market hits the stop.
 - `friday/brokers/`: common interface; `paper.py` simulator for all markets (positions
   and stops persist in the database).
-- `friday/core.py` + `friday/scheduler.py`: the always-on job scheduler — 72 agents in
+- `friday/core.py` + `friday/scheduler.py`: the always-on job scheduler — 73 agents in
   total: 17 per market (data, news, research, signals, summary, heartbeat, stop-monitor,
   price-check, trend-scan, sentiment-check, pnl-report, position-audit, news-pulse,
   risk-scan, scoreboard, gap-report, research-digest) plus shared core/heartbeat/risk/
@@ -51,7 +52,7 @@ stock jobs respect their sessions.
 ## Project structure
 ```
 main.py                 CLI entry point: all commands (run, demo, analytics, trades,
-                        orders, sentiment, logs, agents, reset, export, doctor, ...)
+                        orders, sentiment, logs, agents, backup, restore, reset, export, doctor, ...)
 requirements.txt        core deps (requests, yfinance, vaderSentiment, defusedxml, ...)
 requirements-voice.txt  optional sounddevice for voice wake-up
 .env.example            every configurable key, commented
@@ -62,14 +63,14 @@ friday/
   config.py             .env -> typed Config; per-market limits, costs, FX
   db.py                 SQLite (events/orders/prices/trades/sentiment/scoreboard/state)
   engine.py             risk rules -> broker -> db -> alert; kill switch, risk halt
-  core.py + scheduler.py always-on job scheduler (72 agents), market-hours logic
+  core.py + scheduler.py always-on job scheduler (73 agents), market-hours logic
   holidays.py           deterministic IN/US/UK calendars (weekends + holidays)
   brokers/              base interface, paper simulator (all markets)
   agents/               data, news, research, signal agents
   analytics.py          portfolio + trade journal + risk summary (read-only)
   report.py             trade report builder
   digest.py             weekly report
-  doctor.py             self-checks: config, database, Yahoo reachability, price freshness
+  doctor.py             self-checks: config, database + integrity, Yahoo reachability, price freshness
   sentiment_check.py    sentiment-vs-move experiment
   lab.py                multi-rule strategy lab (train/test split)
   api.py                Local/Remote HTTP API for the app window + live dashboard page
@@ -91,7 +92,7 @@ tests/test_friday.py    149 offline tests (engine, brokers, scheduler, analytics
     python main.py prices | news | research | signals | backtest | holidays
     python main.py config | trades | markets | scoreboard | watchlist | analytics | report
     python main.py orders | sentiment | logs | agents | status | kill | unkill | resume | doctor
-    python main.py reset | export | digest | backup
+    python main.py reset | export | digest | backup | restore
 No API keys needed for anything — prices, news, research scoring and paper trading all run on
 free Yahoo data, the offline scorer and the built-in simulator.
 `holidays` shows each market's next closures (holidays + weekends); `markets` shows live status and
@@ -104,7 +105,7 @@ window; includes win rate, profit factor and per-market breakdown).
 `kill` / `unkill` toggle the kill switch; `resume` clears a risk halt after a daily-loss limit.
 `reset <IN|US|CRYPTO|UK|all>` clears open paper positions (trade history is kept);
 `export [trades|orders|sentiment|positions]` writes a CSV for Excel/pandas;
-`digest --send` shows the weekly report as a desktop pop-up (default: print to console). Stale prices during a session (the `price-check` agent) and repeatedly skipped agent ticks also raise warn alerts.
+`digest --send` shows the weekly report as a desktop pop-up (default: print to console). Stale prices during a session (the `price-check` agent) and repeatedly skipped agent ticks also raise warn alerts. A `daily-backup` agent writes a timestamped backup into `backups/` once a day (14-day pruning), and `python main.py restore <backup-file>` restores one.
 
 ## Alerts (database + desktop pop-ups, no keys)
 Every alert is recorded in the database (see `python main.py logs`). On this Windows PC,

@@ -686,7 +686,7 @@ def _scheduler(cfg, db, engine):
 
 
 def test_agent_roster_size(cfg, db, engine):
-    """17 agents per market across IN/US/CRYPTO/UK plus shared agents = 72 total."""
+    """17 agents per market across IN/US/CRYPTO/UK plus shared agents = 73 total."""
     sch, _ = _scheduler(cfg, db, engine)
     names = [j.name for j in sch.jobs]
     assert len(names) == len(set(names)), "agent names must be unique"
@@ -695,7 +695,7 @@ def test_agent_roster_size(cfg, db, engine):
         market_jobs = [n for n in names if n.startswith(f"{m.value}-")]
         assert len(market_jobs) == 17, f"{m.value} should have 17 agents, got {len(market_jobs)}"
     assert "heartbeat" in names and "core-alive" in names
-    assert "risk-monitor" in names and "weekly-digest" in names
+    assert "risk-monitor" in names and "weekly-digest" in names and "daily-backup" in names
 
 
 def test_new_agents_run_offline(cfg, db, engine):
@@ -2321,3 +2321,110 @@ def test_version_flag_prints_package_version():
                           capture_output=True, text=True, timeout=30, check=False)
     assert proc.returncode == 0, proc.stderr
     assert __version__ in proc.stdout
+
+# ------------------------------------------------- completion 2: restore, auto-backup, integrity
+
+def test_db_backup_and_restore_roundtrip(tmp_path):
+    """DB.backup_to writes a restorable copy and prunes old backups; restore brings rows back."""
+    import os
+    import time
+
+    src = DB(str(tmp_path / "live.db"))
+    src.record_trade("IN", "RELIANCE", 1, 100.0, 110.0, 10.0, "seed")
+    dest = tmp_path / "backups"
+    out, pruned = src.backup_to(str(dest))
+    assert pruned == 0 and os.path.isfile(out)
+    old = dest / "friday-20000101-000000.db"
+    old.write_bytes(b"stale")
+    old_ts = time.time() - 20 * 86400
+    os.utime(old, (old_ts, old_ts))
+    _out2, pruned2 = src.backup_to(str(dest))
+    assert pruned2 == 1 and not old.exists()
+    src._exec("DELETE FROM trades")
+    assert src.all_trades() == []
+    src.restore_from(out)
+    assert len(src.all_trades()) == 1
+    src.close()
+
+
+def test_restore_from_rejects_bad_sources(tmp_path):
+    """restore_from refuses missing files, non-FRIDAY databases, and restoring onto itself."""
+    import sqlite3
+
+    db = DB(str(tmp_path / "live.db"))
+    with pytest.raises(ValueError):
+        db.restore_from(str(tmp_path / "missing.db"))
+    other = tmp_path / "other.db"
+    conn = sqlite3.connect(str(other))
+    conn.execute("CREATE TABLE unrelated(x)")
+    conn.commit()
+    conn.close()
+    with pytest.raises(ValueError):
+        db.restore_from(str(other))
+    with pytest.raises(ValueError):
+        db.restore_from(db.path)
+    db.close()
+
+
+def test_doctor_checks_database_integrity(cfg, db):
+    """Doctor reports the database integrity row (ok on a healthy database)."""
+    from friday.doctor import run_checks
+
+    rows = {name: (ok, detail) for name, ok, detail in run_checks(cfg, db, check_yahoo=False)}
+    assert rows["database integrity"] == (True, "ok")
+
+
+def test_daily_backup_job_guards_and_writes(tmp_path, cfg):
+    """daily-backup writes once, skips within 20h, rewrites when stale; memory db is skipped."""
+    from datetime import UTC, datetime, timedelta
+
+    from friday.core import _backup_job
+
+    mem = DB(":memory:")
+    assert "in-memory" in _backup_job(cfg, mem).fn()
+    file_db = DB(str(tmp_path / "live.db"))
+    job = _backup_job(cfg, file_db)
+    assert job.name == "daily-backup"
+    assert job.fn().startswith("backup written:")
+    assert len(list((tmp_path / "backups").glob("friday-*.db"))) == 1
+    assert job.fn() == "daily backup recent, skipped"
+    stale_last = (datetime.now(UTC) - timedelta(days=2)).isoformat(timespec="seconds")
+    file_db.set_state("last_backup", stale_last)
+    assert job.fn().startswith("backup written:")
+    file_db.close()
+
+
+def test_restore_command_roundtrip(cfg, tmp_path):
+    """`main.py restore <file>` replaces DB contents and takes a safety backup first."""
+    import main
+
+    src_db = DB(str(tmp_path / "src.db"))
+    src_db.record_trade("IN", "RELIANCE", 1, 100.0, 110.0, 10.0, "seed")
+    backup_file, _pruned = src_db.backup_to(str(tmp_path / "backups"))
+    src_db.close()
+    dst_db = DB(str(tmp_path / "dst.db"))
+    main.OPTIONS["restore_src"] = backup_file
+    try:
+        main.cmd_restore(cfg, dst_db, None, None)
+    finally:
+        main.OPTIONS["restore_src"] = ""
+    assert len(dst_db.all_trades()) == 1
+    # source backup + the pre-restore safety backup of the (empty) destination
+    assert len(list((tmp_path / "backups").glob("friday-*.db"))) >= 2
+    dst_db.close()
+
+
+def test_restore_command_usage_and_missing_file(cfg, db, capsys):
+    """Restore without a file prints usage; a missing file exits nonzero without touching the DB."""
+    import main
+
+    main.OPTIONS["restore_src"] = ""
+    main.cmd_restore(cfg, db, None, None)
+    assert "Usage: python main.py restore" in capsys.readouterr().out
+    main.OPTIONS["restore_src"] = "/nonexistent/friday-x.db"
+    try:
+        with pytest.raises(SystemExit) as exc:
+            main.cmd_restore(cfg, db, None, None)
+        assert exc.value.code == 1
+    finally:
+        main.OPTIONS["restore_src"] = ""

@@ -7,12 +7,13 @@ start_core returns None and the second window steps aside.
 Agent roster: 17 agents per market (data, news, research, signals, summary,
 heartbeat, stop-monitor, price-check, trend-scan, sentiment-check, pnl-report,
 position-audit, news-pulse, risk-scan, scoreboard, gap-report, research-digest)
-plus shared agents (heartbeat, core-alive, risk-monitor, weekly-digest)
-— 72 agents in total (4 markets).
+plus shared agents (heartbeat, core-alive, risk-monitor, weekly-digest,
+daily-backup) — 73 agents in total (4 markets).
 """
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 from datetime import UTC, date, datetime, timedelta
@@ -490,6 +491,36 @@ def _digest_job(cfg, db, notifier, engine):
     return _market_job("weekly-digest", fn, 86400.0, db)
 
 
+def _backup_job(cfg, db):
+    """Daily automatic backup into <db dir>/backups (14-day pruning).
+
+    The 86400s interval plus a 20h state guard means restarts do not spam
+    backups: at most one per day. Manual `python main.py backup` always
+    writes immediately. In-memory databases have nothing to back up.
+    """
+    def fn():
+        if db.path == ":memory:":
+            return "in-memory database, backup skipped"
+        last_dt = None
+        last = db.get_state("last_backup")
+        if last:
+            try:
+                last_dt = datetime.fromisoformat(str(last))
+            except ValueError:
+                last_dt = None
+        if last_dt is not None:
+            if last_dt.tzinfo is None:
+                last_dt = last_dt.replace(tzinfo=UTC)
+            if (datetime.now(UTC) - last_dt).total_seconds() < 20 * 3600:
+                return "daily backup recent, skipped"
+        dest = os.path.join(os.path.dirname(os.path.abspath(db.path)), "backups")
+        out, _pruned = db.backup_to(dest)
+        db.set_state("last_backup", now_iso())
+        return f"backup written: {out}"
+
+    return _market_job("daily-backup", fn, 86400.0, db)
+
+
 # -------------------------------------------------------------------------- assembly
 
 def _market_agents(cfg, db, notifier, engine, market: Market) -> list[Job]:
@@ -536,6 +567,7 @@ def build_scheduler(cfg: Config, db: DB, notifier: Notifier, engine) -> Schedule
     sch.add(_core_alive_job(cfg, db))
     sch.add(_risk_monitor_job(cfg, db, notifier, engine))
     sch.add(_digest_job(cfg, db, notifier, engine))
+    sch.add(_backup_job(cfg, db))
     sch.on_skip = _skip_alert(notifier)
     return sch
 

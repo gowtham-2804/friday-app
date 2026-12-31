@@ -790,36 +790,45 @@ def cmd_reset(cfg, db, notifier, engine):
 def cmd_backup(cfg, db, notifier, engine):
     """Write a timestamped SQLite backup into backups/ (safe while running).
 
-    Mirrors deploy/backup.sh: the online-backup API into
-    friday-YYYYMMDD-HHMMSS.db, pruning backups older than 14 days.
+    Mirrors deploy/backup.sh: DB.backup_to uses the online-backup API
+    into friday-YYYYMMDD-HHMMSS.db, pruning backups older than 14 days.
     Optional argument: destination directory (default: backups/).
     """
-    import sqlite3
-    from datetime import datetime
-
     dest_dir = OPTIONS.get("backup_dest") or "backups"
-    os.makedirs(dest_dir, exist_ok=True)
-    out = os.path.join(dest_dir, f"friday-{datetime.now().strftime('%Y%m%d-%H%M%S')}.db")
-    dst = sqlite3.connect(out)
-    try:
-        with db._lock:
-            db._conn.backup(dst)
-    finally:
-        dst.close()
-    pruned = 0
-    cutoff = time_module.time() - 14 * 86400
-    for name in os.listdir(dest_dir):
-        if name.startswith("friday-") and name.endswith(".db"):
-            path = os.path.join(dest_dir, name)
-            try:
-                if os.path.getmtime(path) < cutoff:
-                    os.remove(path)
-                    pruned += 1
-            except OSError:
-                continue
+    out, pruned = db.backup_to(dest_dir)
     print(f"backup written: {out} ({os.path.getsize(out):,} bytes)"
           + (f", pruned {pruned} old backup(s)" if pruned else ""))
 
+
+def cmd_restore(cfg, db, notifier, engine):
+    """Restore the database from a backup: `restore <backup-file>`.
+
+    A safety backup of the current database is written first (backups/
+    next to the database file), so a mistaken restore stays reversible.
+    Stop the running FRIDAY core before restoring: its in-memory engine
+    state would otherwise be stale.
+    """
+    src = OPTIONS.get("restore_src", "").strip()
+    if not src:
+        print("Usage: python main.py restore <backup-file>")
+        print("Example: python main.py restore backups/friday-20261231-030000.db")
+        return
+    if not os.path.isfile(src):
+        print(f"restore failed: backup file not found: {src}")
+        raise SystemExit(1)
+    safety_dir = os.path.join(os.path.dirname(os.path.abspath(db.path)), "backups")
+    try:
+        safety, _pruned = db.backup_to(safety_dir)
+    except Exception as e:  # never restore without a safety copy
+        print(f"restore aborted: could not take a safety backup first ({e})")
+        raise SystemExit(1) from e
+    try:
+        db.restore_from(src)
+    except ValueError as e:
+        print(f"restore failed: {e}")
+        print(f"safety backup of the pre-restore database: {safety}")
+        raise SystemExit(1) from e
+    print(f"restored {src} (safety backup: {safety}; restart FRIDAY to use the restored state)")
 
 def cmd_status(cfg, db, notifier, engine):
     print("kill switch:", "ON" if engine.kill_switch else "off", "| halted:", "YES" if engine.halted else "no")
@@ -900,8 +909,8 @@ if __name__ == "__main__":
     logging.getLogger("yfinance").setLevel(logging.CRITICAL)   # we handle missing Yahoo data ourselves; keep the log readable
     ap = argparse.ArgumentParser(prog="friday")
     ap.add_argument("--version", action="version", version=f"FRIDAY {__version__} (paper-only trading core)")
-    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "alert-test", "report", "analytics", "config", "trades", "markets", "scoreboard", "watchlist", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume", "reset", "export", "orders", "sentiment", "logs", "agents", "backup"])
-    ap.add_argument("arg", nargs="?", help="for 'autostart': on | off | status | for 'reset': IN|US|CRYPTO|UK|all")
+    ap.add_argument("cmd", choices=["run", "demo", "prices", "news", "research", "signals", "backtest", "positions", "sweep", "alert-test", "report", "analytics", "config", "trades", "markets", "scoreboard", "watchlist", "lab", "sentiment-check", "dashboard", "digest", "autostart", "doctor", "serve", "app", "voice-test", "clap-calibrate", "status", "holidays", "kill", "unkill", "resume", "reset", "export", "orders", "sentiment", "logs", "agents", "backup", "restore"])
+    ap.add_argument("arg", nargs="?", help="for 'autostart': on | off | status | for 'reset': IN|US|CRYPTO|UK|all | for 'backup': dest dir | for 'restore': backup file")
     ap.add_argument("--minimized", action="store_true", help="app: start minimised, listening in the background")
     ap.add_argument("--server", default="", help="app: connect to a FRIDAY server, e.g. http://100.x.y.z:8765")
     ap.add_argument("--days", type=int, default=30, help="analytics: trade-journal window in days (default 30)")
@@ -909,7 +918,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
     OPTIONS.update(minimized=a.minimized, server=a.server, days=a.days,
                    reset_target=a.arg or "", export_kind=a.arg or "",
-                   digest_send=a.send, backup_dest=a.arg or "")
+                   digest_send=a.send, backup_dest=a.arg or "", restore_src=a.arg or "")
     if a.cmd == "autostart":
         sys.exit(cmd_autostart(a.arg or "status"))
     cfg, db, notifier, engine = build()
@@ -918,7 +927,7 @@ if __name__ == "__main__":
      "resume": cmd_resume, "reset": cmd_reset, "analytics": cmd_analytics,
      "export": cmd_export,
      "orders": cmd_orders, "sentiment": cmd_sentiment, "logs": cmd_logs,
-     "agents": cmd_agents, "backup": cmd_backup,
+     "agents": cmd_agents, "backup": cmd_backup, "restore": cmd_restore,
      "holidays": cmd_holidays, "config": cmd_config, "trades": cmd_trades,
      "markets": cmd_markets, "scoreboard": cmd_scoreboard,
      "watchlist": cmd_watchlist}[a.cmd](cfg, db, notifier, engine)
