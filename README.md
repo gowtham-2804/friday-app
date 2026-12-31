@@ -75,6 +75,7 @@ friday/
   digest.py             weekly report
   doctor.py             self-checks: config, database + integrity, Yahoo reachability, price freshness, core-alive last beat
   sentiment_check.py    sentiment-vs-move experiment
+  watchlist.py          per-market scan universe (symbols + Yahoo mapping)
   lab.py                multi-rule strategy lab (train/test split)
   api.py                Local/Remote HTTP API for the app window + live dashboard page
   app.py                tkinter app window (dark desk theme, 5 tabs, chat box)
