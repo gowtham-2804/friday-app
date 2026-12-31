@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from .db import today_utc
+
 MARKET_ORDER = ("IN", "US", "CRYPTO", "UK")
 MARKET_LABELS = {
     "IN": "India (NSE)",
@@ -468,3 +470,30 @@ def ui_from_snapshot(snap: dict) -> dict:
         },
         "updated": datetime.now().strftime("%d %b %H:%M"),
     }
+
+
+# --------------------------------------------------------------------- day P&L
+
+def today_pnl(db) -> dict:
+    """Per-market day P&L recorded by the pnl-report agents for today.
+
+    core._pnl_report_job stores {realized, unrealized, total} (market
+    currency) under pnl:<MARKET>:<date> every 10 minutes. Markets with
+    no record yet (core just started) are omitted. Values are plain
+    numbers so `serve` can ship them unchanged; UIs format them.
+    """
+    today = today_utc().isoformat()
+    out = {}
+    for m in MARKET_ORDER:
+        rec = db.get_state_json(f"pnl:{m}:{today}") or {}
+        if not isinstance(rec, dict) or "total" not in rec:
+            continue
+        try:
+            out[m] = {
+                "realized": float(rec.get("realized", 0) or 0),
+                "unrealized": float(rec.get("unrealized", 0) or 0),
+                "total": float(rec.get("total", 0) or 0),
+            }
+        except (TypeError, ValueError):
+            continue
+    return out

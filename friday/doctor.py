@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 from .config import Config
 from .db import DB, today_utc
-from .heartbeat import is_alive
+from .heartbeat import is_alive, last_beat
 from .holidays import holidays_for
 from .models import Market
 from .scheduler import is_open
@@ -165,8 +165,11 @@ def run_checks(cfg: Config, db: DB, engine=None, *, check_yahoo: bool = True,
                 add(name, False, f"latest price {latest} ({_fmt_age(age)}), stale while market open")
     # Runtime state: core liveness and the safety switches.
     if engine is not None:
+        beat = last_beat(db)
         if is_alive(db):
-            add("core alive", True, "heartbeat recent")
+            add("core alive", True, f"heartbeat recent (last beat {beat})")
+        elif beat:
+            add("core alive", True, f"not running (last beat {beat}; start with: python main.py run)")
         else:
             add("core alive", True, "not running (start with: python main.py run)")
         if engine.kill_switch:

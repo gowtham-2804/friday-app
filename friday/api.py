@@ -30,6 +30,7 @@ class LocalSource:
 
     def snapshot(self) -> dict:
         from .digest import portfolio_text
+        from .viewmodel import today_pnl
 
         positions = {}
         last_prices: dict[str, float] = {}
@@ -54,6 +55,7 @@ class LocalSource:
                            "SELECT key FROM state WHERE key LIKE 'agent:%'")
                        if row["key"].startswith("agent:")},
             "portfolio": portfolio_text(self.engine),
+            "pnl_today": today_pnl(self.db),
             "orders": self.db.recent("orders", 20),
             "trades": self.db.recent("trades", 20),
             "alerts": [e for e in self.db.recent("events", 30) if e[2] in ("warn", "critical")],

@@ -1,10 +1,10 @@
-"""State for the FRIDAY app window (last active, briefing timestamps)."""
+"""State for the FRIDAY app window (last active, briefing throttle)."""
 
 from __future__ import annotations
 
 import json
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 
 class AppState:
@@ -37,5 +37,10 @@ class AppState:
         self._save()
 
     def mark_briefed(self) -> None:
-        self.briefed_until = datetime.now(UTC).isoformat(timespec="seconds")
+        """Start the briefing throttle: briefed_until is when the next full
+        briefing is allowed again (10 minutes from now). The assistant
+        checks this before generating another briefing. (Values written by
+        older builds held the last-briefed time instead; those are in the
+        past by the time they are read, so they simply never throttle.)"""
+        self.briefed_until = (datetime.now(UTC) + timedelta(minutes=10)).isoformat(timespec="seconds")
         self._save()

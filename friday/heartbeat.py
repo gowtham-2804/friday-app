@@ -13,11 +13,12 @@ def ping(db: DB) -> None:
 
 
 def last_beat(db: DB) -> str | None:
+    """Most recent heartbeat timestamp (ISO string), or None if never pinged."""
     return db.get_state("core_alive")
 
 
 def is_alive(db: DB, within_s: float = 300) -> bool:
-    raw = db.get_state("core_alive")
+    raw = last_beat(db)
     if not raw:
         return False
     try:

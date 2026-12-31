@@ -70,7 +70,7 @@ friday/
   analytics.py          portfolio + trade journal + risk summary (read-only)
   report.py             trade report builder
   digest.py             weekly report
-  doctor.py             self-checks: config, database + integrity, Yahoo reachability, price freshness
+  doctor.py             self-checks: config, database + integrity, Yahoo reachability, price freshness, core-alive last beat
   sentiment_check.py    sentiment-vs-move experiment
   lab.py                multi-rule strategy lab (train/test split)
   api.py                Local/Remote HTTP API for the app window + live dashboard page
@@ -84,7 +84,7 @@ friday/
   lock.py               single-instance lock (one FRIDAY at a time)
   power.py              keep-PC-awake (Windows)
   autostart.py          Windows Run-key autostart
-  appstate.py           app window state (last active, briefing timestamps)
+  appstate.py           app window state (last active, briefing throttle)
 tests/test_friday.py    149 offline tests (engine, brokers, scheduler, analytics, CLI)
 ```
 
@@ -105,7 +105,7 @@ window; includes win rate, profit factor and per-market breakdown).
 `kill` / `unkill` toggle the kill switch; `resume` clears a risk halt after a daily-loss limit.
 `reset <IN|US|CRYPTO|UK|all>` clears open paper positions (trade history is kept);
 `export [trades|orders|sentiment|positions]` writes a CSV for Excel/pandas;
-`digest --send` shows the weekly report as a desktop pop-up (default: print to console). Stale prices during a session (the `price-check` agent) and repeatedly skipped agent ticks also raise warn alerts. A `daily-backup` agent writes a timestamped backup into `backups/` once a day (14-day pruning), and `python main.py restore <backup-file>` restores one.
+`digest --send` shows the weekly report as a desktop pop-up (default: print to console). Stale prices during a session (the `price-check` agent) and repeatedly skipped agent ticks also raise warn alerts. A `daily-backup` agent writes a timestamped backup into `backups/` once a day (14-day pruning), and `python main.py restore <backup-file>` restores one. `python main.py status` shows uptime, last downtime, and today's recorded per-market P&L.
 
 ## Alerts (database + desktop pop-ups, no keys)
 Every alert is recorded in the database (see `python main.py logs`). On this Windows PC,
@@ -135,7 +135,7 @@ server has FRIDAY_API_TOKEN set, the page asks for it once and remembers it.
 
 ## Ask FRIDAY (typed or spoken after a clap)
     status / positions / profit / alerts / progress / stop loss
-    kill switch / kill switch on / kill switch off / resume / brief me
+    kill switch / kill switch on / kill switch off / resume / brief me (once per 10 min)
 Typed commands always work. Voice wake-up is clap-based (`CLAP_SENSITIVITY` in .env);
 after a clap the window comes to the front and you type a command
 (or speak it, when the optional SpeechRecognition package from

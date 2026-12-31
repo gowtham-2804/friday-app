@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from .viewmodel import agents_rows
 
 
@@ -33,7 +35,7 @@ class Assistant:
         self.command_fn = command_fn
         self.briefing_fn = briefing_fn
         self.why_fn = why_fn
-        self._briefed_until = briefed_until_getter
+        self._briefed_until_getter = briefed_until_getter
         self.mark_briefed = mark_briefed_fn
 
     def ask(self, text: str) -> str:
@@ -43,11 +45,15 @@ class Assistant:
         low = text.lower()
 
         if low in ("brief me", "briefing", "brief"):
-            self.mark_briefed()
+            throttled = self._brief_throttle_message()
+            if throttled:
+                return throttled
             try:
-                return self.briefing_fn()
+                text = self.briefing_fn()
             except Exception as e:  # noqa: BLE001
                 return f"Briefing failed: {e}"
+            self.mark_briefed()
+            return text
 
         if "agent" in low:  # "agents", "analysis agent", ...
             snap = self._safe_snapshot()
@@ -81,6 +87,30 @@ class Assistant:
             if phrase in low:
                 return self.command_fn(command)
         return self.command_fn(text)
+
+    def _brief_throttle_message(self) -> str | None:
+        """Rebuke text while the briefing throttle is active, else None.
+
+        briefed_until (via the getter) is when the next full briefing is
+        allowed again; empty or unparseable values never throttle.
+        """
+        try:
+            raw = self._briefed_until_getter()
+        except Exception:  # noqa: BLE001 -- a broken getter must not block briefings
+            return None
+        if not raw:
+            return None
+        try:
+            until = datetime.fromisoformat(str(raw))
+        except ValueError:
+            return None
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=UTC)
+        remaining_s = (until - datetime.now(UTC)).total_seconds()
+        if remaining_s <= 0:
+            return None
+        mins = max(1, round(remaining_s / 60))
+        return f"Briefed recently — ask again in ~{mins} min."
 
     def _safe_snapshot(self) -> dict | None:
         try:
