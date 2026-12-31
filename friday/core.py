@@ -35,16 +35,18 @@ from .watchlist import WATCHLIST, all_watch, yf_symbol
 
 def _recorder(db: DB, name: str):
     def _rec(meta: dict) -> None:
-        # The scheduler reports per-run deltas (runs=1, errors=1/0); add them
-        # onto the previously persisted counters so the Agents tab and
-        # `python main.py agents` show true cumulative totals that also
-        # survive a restart, instead of resetting to 1 on every run.
+        # The scheduler reports per-run deltas (runs=1, errors=1/0,
+        # skipped=1/0 for overlap-guarded ticks); add them onto the previously
+        # persisted counters so the Agents tab and `python main.py agents`
+        # show true cumulative totals that also survive a restart, instead of
+        # resetting to 1 on every run.
         key = f"agent:{name}"
         prev = db.get_state_json(key) or {}
         merged = dict(prev)
         merged.update(meta)
         merged["runs"] = int(prev.get("runs", 0)) + int(meta.get("runs", 0))
         merged["errors"] = int(prev.get("errors", 0)) + int(meta.get("errors", 0))
+        merged["skipped"] = int(prev.get("skipped", 0)) + int(meta.get("skipped", 0))
         if not meta.get("last_error"):
             merged["last_error"] = prev.get("last_error", "")
         db.set_state_json(key, merged)
@@ -187,7 +189,7 @@ def _market_heartbeat_job(cfg, db, market: Market):
 
 
 def _stop_monitor_job(cfg, db, notifier, engine, market: Market):
-    """Dedicated stop-loss sweep every 2 minutes using the latest stored prices."""
+    """Dedicated stop-loss sweep every 30 seconds using the latest stored prices."""
 
     def fn():
         prices = db.last_prices(market.value)
