@@ -205,6 +205,7 @@ def agents_rows(agents: dict) -> list[dict]:
             "last_run": fmt_ts(val.get("last_run") or val.get("ts")),
             "detail": str(val.get("detail") or val.get("last_error") or "")[:160],
             "errors": val.get("errors", 0),
+            "skipped": val.get("skipped", 0),
         })
     order = {code: i for i, code in enumerate((*AGENT_MARKET_ORDER, "SHARED"))}
     rows.sort(key=lambda r: (order[r["market"]], str(r["name"]).casefold()))

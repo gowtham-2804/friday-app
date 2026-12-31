@@ -493,7 +493,7 @@ def cmd_agents(cfg, db, notifier, engine):
         grouped[agent_market(name)].append(name)
     print(f"FRIDAY agent status ({len(rows)} agents, last run each)")
     print("=" * 72)
-    print(f"{'agent':22} {'state':9} {'runs':>5} {'errors':>6} {'sec':>6}  detail")
+    print(f"{'agent':22} {'state':9} {'runs':>5} {'errors':>6} {'skipped':>7} {'sec':>6}  detail")
     for code in (*AGENT_MARKET_ORDER, "SHARED"):
         names = sorted(grouped[code], key=str.casefold)
         if not names:
@@ -514,9 +514,10 @@ def cmd_agents(cfg, db, notifier, engine):
                 st = "errors"
             runs = state.get("runs", 0)
             errors = state.get("errors", 0)
+            skipped = state.get("skipped", 0)
             secs = state.get("seconds", 0.0)
             detail = str(state.get("detail", "") or "")[:40]
-            print(f"{name:22} {st:9} {runs:>5} {errors:>6} {secs:>6.2f}  {detail}")
+            print(f"{name:22} {st:9} {runs:>5} {errors:>6} {skipped:>7} {secs:>6.2f}  {detail}")
 
 
 def cmd_scoreboard(cfg, db, notifier, engine):

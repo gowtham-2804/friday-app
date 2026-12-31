@@ -163,7 +163,8 @@ class LocalSource:
                     last_group = r["group"]
                     lines.append(f"{last_group}:")
                 detail = str(r.get("detail", ""))[:50]
-                lines.append(f"  {r['name']}: {r['status']} ({r['runs']} runs, {detail})")
+                skip_txt = f", {r['skipped']} skipped" if r.get("skipped") else ""
+                lines.append(f"  {r['name']}: {r['status']} ({r['runs']} runs{skip_txt}, {detail})")
             return "Agents (" + str(len(rows)) + "):\n" + "\n".join(lines)
         if "why" in text or "what can you" in text:
             return self.why()

@@ -1,0 +1,9 @@
+# Ruff gate for CI (and local `ruff check .` runs): syntax errors (E9) plus
+# pyflakes (F) only. The codebase still carries pre-existing findings under
+# Ruff's broader default ruleset (UP017 timezone.utc style, BLE001 blind
+# excepts, ...); selectively tightening this select is a separate cleanup --
+# widen it as categories get fixed, never weaken it to silence new code.
+target-version = "py311"
+
+[lint]
+select = ["E9", "F"]

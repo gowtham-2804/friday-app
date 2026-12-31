@@ -2107,3 +2107,54 @@ def test_stop_monitor_docstring_matches_its_interval(cfg, db, engine):
     doc = (_stop_monitor_job.__doc__ or "").lower()
     assert "30" in doc
     assert "2 minutes" not in doc and "every 2" not in doc
+
+
+# -------------------------------------------------------------------------- skipped display
+
+def test_agents_command_shows_skipped(cfg, db, engine, capsys):
+    """`python main.py agents` shows the overlap-guard skip count per agent
+    (persisted by the scheduler; agents predating the guard read as 0)."""
+    import main
+    db.set_state_json("agent:in-data", {"ok": True, "runs": 42, "errors": 1,
+                                        "skipped": 3, "seconds": 1.2, "detail": "12 prices"})
+    db.set_state_json("agent:CRYPTO-data", {"ok": True, "runs": 7, "errors": 0,
+                                            "seconds": 0.9, "detail": "5 prices"})
+    main.cmd_agents(cfg, db, None, engine)
+    out = capsys.readouterr().out
+    header = next(line for line in out.splitlines() if line.startswith("agent"))
+    assert "skipped" in header and header.index("errors") < header.index("skipped")
+    rows = {line.split()[0]: line.split() for line in out.splitlines()
+            if line.split()[:1] and line.split()[0] in ("in-data", "CRYPTO-data")}
+    assert rows["in-data"][1:5] == ["ok", "42", "1", "3"]
+    assert rows["CRYPTO-data"][1:5] == ["ok", "7", "0", "0"]  # no skipped key -> 0
+
+
+def test_agents_rows_include_skipped():
+    """View-model agent rows carry skipped (default 0) for app/dashboard."""
+    from friday.viewmodel import agents_rows
+    rows = agents_rows({
+        "IN-data": {"ok": True, "runs": 5, "skipped": 2},
+        "heartbeat": {"ok": True, "runs": 7},
+    })
+    by_name = {r["name"]: r for r in rows}
+    assert by_name["IN-data"]["skipped"] == 2
+    assert by_name["heartbeat"]["skipped"] == 0
+
+
+def test_chat_agents_reply_includes_skipped(cfg, db, engine):
+    """The chat 'agents' reply mentions skips only for agents that have any."""
+    from friday.api import LocalSource
+    db.set_state_json("agent:IN-data", {"ok": True, "runs": 5, "skipped": 2, "detail": "ok"})
+    db.set_state_json("agent:heartbeat", {"ok": True, "runs": 9, "detail": "alive"})
+    reply = LocalSource(cfg, db, engine).command("agents")
+    assert "IN-data: ok (5 runs, 2 skipped," in reply
+    hb_line = next(line for line in reply.splitlines() if "heartbeat" in line)
+    assert "skipped" not in hb_line  # no skips -> no noise in the reply
+
+
+def test_dashboard_agents_table_has_skipped_column():
+    """Browser dashboard Agents table gains the Skipped column (6 cols)."""
+    from friday.dashboard import render_page
+    html = render_page(None, live=True)
+    assert "<th>Skipped</th>" in html
+    assert 'colspan="6"' in html and "emptyRow(6," in html
